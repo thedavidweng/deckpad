@@ -29,6 +29,23 @@ If the panel itself stops responding, reload DeckPad from Decky's settings.
 - **A Host does not reconnect by itself.** A Host disconnected from its own side (for example from its
   Bluetooth menu) usually does not reconnect by itself; connect again from the Host's Bluetooth settings.
 
+## Fire TV and Firestick
+
+DeckPad is not verified on Fire TV devices. If you try one, pair it through the Fire TV settings rather
+than inside a game-streaming app: open **Settings → Controllers & Bluetooth Devices → Game Controllers →
+Add New Game Controller** while DeckPad's Pairing Mode countdown is showing. Amazon documents that path in
+[Pair a Controller to Play Games on Fire TV](https://www.amazon.com/gp/help/customer/display.html?nodeId=TTOWLiqJCVlaZEFOOy).
+
+The Xbox app has its own device requirements. Amazon lists it only for Fire TV Stick 4K Max (2023), Fire TV
+Stick 4K (2023), Fire TV Stick 4K Max (1st Gen), and Fire TV Cube (3rd Gen); see
+[Amazon's Xbox on Fire TV announcement](https://www.aboutamazon.com/news/devices/xbox-gaming-on-amazon-fire-tv).
+Check the model before treating an Xbox app failure as a DeckPad pairing failure, and test whether the
+paired controller can navigate Fire TV outside the app.
+
+When reporting a Fire TV problem, include the exact Fire TV model, its Fire OS version, whether failure
+happened while discovering, pairing, navigating Fire TV, or inside the Xbox app, and DeckPad's diagnostics
+report.
+
 ## Messages the panel can show
 
 | Title | Message | What it means |
