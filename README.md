@@ -127,7 +127,9 @@ names and the adapter alias; inspect recent log text for other identifying infor
   `sh docs/site-art/make-deck-images.sh` rebuilds the Steam Deck images from Valve's press render and
   the screenshots.
 - Design decisions: `docs/adr/`. Vocabulary: `GLOSSARY.md`. Verification status and open unknowns:
-  `docs/verification.md`. Vendored Python modules: `py_modules/README.md`.
+  `docs/verification.md`; manual hardware acceptance: `docs/manual-test-checklist.md`. Store requirements
+  and submission preparation: `docs/store-requirements.md` and `docs/store-submission.md`. Vendored Python
+  modules: `py_modules/README.md`.
 
 ## Acknowledgements
 

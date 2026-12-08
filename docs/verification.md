@@ -1,7 +1,8 @@
 # Verification status
 
 What has been checked on real hardware, and what is still open, so a decision record can point at one
-place.
+place. The human-run acceptance checklist for the remaining checks is
+[manual-test-checklist.md](manual-test-checklist.md).
 
 ## Current reliability audit — updated 2026-10-09
 
@@ -40,7 +41,7 @@ Deployed the official CLI archive for code revision `72f3b69` (SHA-256
 `123e351e562cd52142aee046580fb4a08df12ea75027850c47c3351a8818e396`) to the
 existing DeckPad installation. All deployed package files match the archive; no extra source files
 were present. The previous installation is preserved at
-`/home/deck/DeckPad-before-audit-72f3b69`. No settings, paired-host records, unrelated plugins or
+`~/DeckPad-before-audit-72f3b69`. No settings, paired-host records, unrelated plugins or
 Bluetooth configuration files were replaced.
 
 Setup: LCD, SteamOS 3.8.28 Stable build 20260922.1, kernel
@@ -279,7 +280,7 @@ and reported `Copied to the clipboard.`. A read-only inspection of `QuickAccess_
 shows the expected diagnostic rows, saved-file path and success message. Reading the actual CEF
 clipboard yields a 6,313-character diagnostic report; its SHA-256 is
 `0ebe2e6fb602dedf299c1a724657a146a06aaa3d07b763b0812ab479f17935a8`, exactly matching
-`/home/deck/homebrew/logs/DeckPad/diagnostics.txt` (6,313 bytes). The report begins with
+`~/homebrew/logs/DeckPad/diagnostics.txt` (6,313 bytes). The report begins with
 `DeckPad diagnostics,`. This verifies copied contents as well as the user-visible result, with
 Controller Mode OFF and one retained Mac pairing. It does not independently establish which
 of the existing copy helper's two write paths succeeded or prove its failure handling.
@@ -442,7 +443,7 @@ restore a replacement controller at the old index. The revised 32 interval tests
 Linux Python 3.12 suite pass. The updated uninstall fixture's 10 tests, Ruff and whitespace checks pass.
 
 Deployed the revised interval module and reloaded the real embedded Decky process. Archived the old
-index-only journal at `/home/deck/DeckPad-interval-index-only-before-90ffbf1.json` only after checking
+index-only journal at `~/DeckPad-interval-index-only-before-90ffbf1.json` only after checking
 controller identity and the original range independently. On `hci1`, the new code requests 12–16
 while ON, saves an address-based journal, and restores 24–40 while OFF. The journal is then absent;
 diagnostics report BlueZ's own identity. Current mode is OFF, with no paired Hosts. Automatic
@@ -522,6 +523,11 @@ was added. Each row records why the retained mechanism is necessary and the chec
 | `gamepad_outline.tsx` | Steam artwork access stays inside this component, with the existing minimal preview if absent | Reviewed mappings; hardware artwork and Steam version compatibility pending |
 | Metadata, dependencies, build | ESM, API v1/root, official `deckyPlugin()`, pinned vendored pure Python with licenses | Frozen lockfile, official archive/content verification; root justified by `/proc` memory, MGMT and HCI access. 2026-10-27: repository metadata assertion tests removed; the archive verifier still checks API version, root flag and packaged contents. |
 | `tests/support` | Fake only external D-Bus/controller/MGMT interfaces; shared asynchronous wait functions | Removed migration stubs and duplicate waits; test scenarios reuse existing behavior fixtures |
+
+BlueZ's `ActiveInstances` is adapter-wide, not DeckPad-only: another Bluetooth client can keep it above
+zero after a Bluetooth restart, so use it as cleanup evidence only together with DeckPad's own
+registration state. In the fake-bus tests, stop signal emission before closing the bus and attach log
+capture after plugin initialization; Decky's logger is not importable in the stripped test interpreter.
 
 ## Current compatibility boundaries
 
