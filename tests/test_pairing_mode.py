@@ -112,7 +112,7 @@ class FirstPairing(PluginTestCase):
     async def test_the_panel_shows_the_hosts_name_once_bluetooth_learns_it(self):
         # bluetoothd only learns a new host's name after the link is up; until then its Alias is the
         # address with dashes.
-        device = await self.bluez.host_connects(name="38-F9-D3-C3-E9-69")
+        device = await self.bluez.host_connects(name=HOST_ADDRESS.replace(":", "-"))
         await self.bluez.host_pairs(device)
         await settled(self.plugin, "paired")
 
@@ -228,7 +228,7 @@ class PairingFailures(PluginTestCase):
     async def test_a_host_whose_name_is_unknown_is_called_the_other_device(self):
         # A host with a stale bond fails encryption before bluetoothd ever learns its name.
         await self.plugin.set_pairing_mode(True)
-        device = await self.bluez.host_connects(name="38-F9-D3-C3-E9-69")
+        device = await self.bluez.host_connects(name=HOST_ADDRESS.replace(":", "-"))
         await settled(self.plugin, "pairing")
 
         await self.bluez.host_disconnects(device)
@@ -236,7 +236,7 @@ class PairingFailures(PluginTestCase):
         state = await settled(self.plugin, "failed")
         self.assertIsNone(state["pairing"]["host"]["name"])
         self.assertIn("the other device", state["pairing"]["error"]["message"])
-        self.assertNotIn("38-F9", state["pairing"]["error"]["message"])
+        self.assertNotIn(HOST_ADDRESS.replace(":", "-"), state["pairing"]["error"]["message"])
 
     async def test_pairing_mode_times_out_with_an_explanation(self):
         with mock.patch.object(pairing, "TIMEOUT", 0.05):

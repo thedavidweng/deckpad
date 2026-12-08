@@ -55,7 +55,7 @@ class ConnectionStatus(ConnectionsCase):
         self.assertEqual(state["hosts"], [{"address": HOST_ADDRESS, "name": HOST_NAME, "connected": True}])
 
     async def test_a_host_whose_name_bluetooth_learns_later_is_shown_and_remembered_by_name(self):
-        device = await self.pair(name="38-F9-D3-C3-E9-69")
+        device = await self.pair(name=HOST_ADDRESS.replace(":", "-"))
 
         self.bluez.devices[device].update(alias=HOST_NAME)
         state = await when(self.plugin, lambda s: s["hosts"] and s["hosts"][0]["name"] == HOST_NAME)
@@ -66,7 +66,7 @@ class ConnectionStatus(ConnectionsCase):
         self.assertEqual((await self.state())["hosts"], [{"address": HOST_ADDRESS, "name": HOST_NAME, "connected": False}])
 
     async def test_a_host_whose_name_is_still_unknown_has_no_name(self):
-        await self.pair(name="38-F9-D3-C3-E9-69")
+        await self.pair(name=HOST_ADDRESS.replace(":", "-"))
 
         state = await when(self.plugin, lambda s: s["connection"] == "connected")
 
