@@ -14,7 +14,7 @@ from tests.test_connections import ConnectionsCase
 from tests.support.wait import when
 
 OTHER_HOST = "AA:BB:CC:DD:EE:01"
-HEADPHONES = "4C:87:5D:98:4A:A4"
+HEADPHONES = "02:00:00:00:00:20"
 
 
 class UninstallDeadline(unittest.IsolatedAsyncioTestCase):
@@ -53,7 +53,7 @@ class UninstallingDeckPad(ConnectionsCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         await self.plugin.set_controller_mode(True)
-        self.other = await self.pair(OTHER_HOST, "living-room-pc")
+        self.other = await self.pair(OTHER_HOST, "test-host-2")
         await self.plugin.disconnect_host(OTHER_HOST)
         self.host = await self.pair()
         await when(self.plugin, lambda s: s["connection"] == "connected")
@@ -110,7 +110,7 @@ class UninstallingDeckPad(ConnectionsCase):
     async def test_it_keeps_an_interval_record_when_restoration_is_not_permitted(self):
         interval_state = os.path.join(self.decky.DECKY_PLUGIN_RUNTIME_DIR, "connection_interval.json")
         os.makedirs(self.decky.DECKY_PLUGIN_RUNTIME_DIR, exist_ok=True)
-        saved = '{"address": "E8:FB:1C:43:F3:44", "min": 24, "max": 40}'
+        saved = '{"address": "02:00:00:00:00:AB", "min": 24, "max": 40}'
         with open(interval_state, "w") as f:
             f.write(saved)
         await self.uninstall()

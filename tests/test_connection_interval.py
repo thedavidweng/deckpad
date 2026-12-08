@@ -278,7 +278,7 @@ class AfterThePluginWasKilled(unittest.TestCase):
         self.assertTrue(os.path.exists(self.state_path))
 
     def test_invalid_adapter_addresses_are_rejected_before_opening_socket(self):
-        for address in (None, "00:00:00:00:00:00", "e8:fb:1c:43:f3:44", "E8FB1C43F344", "not a MAC"):
+        for address in (None, "00:00:00:00:00:00", "02:00:00:00:00:ab", "0200000000AB", "not a MAC"):
             with self.subTest(address=address):
                 with open(self.state_path, "w") as f:
                     json.dump({"address": address, "min": 24, "max": 40}, f)

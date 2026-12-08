@@ -73,7 +73,7 @@ class ConnectionStatus(ConnectionsCase):
         self.assertIsNone(state["hosts"][0]["name"])
 
     async def test_the_deck_s_other_bluetooth_devices_are_not_listed(self):
-        headphones = self.bluez.device("4C:87:5D:98:4A:A4", "Headphones")
+        headphones = self.bluez.device("02:00:00:00:00:20", "Headphones")
         headphones.update(connected=True, paired=True)
         await asyncio.sleep(0.05)
 
@@ -221,11 +221,11 @@ class DisconnectingFromThePanel(ConnectionsCase):
         self.assertEqual(state["connection"], "waiting")
 
     async def test_devices_that_are_not_paired_hosts_are_never_disconnected(self):
-        headphones = self.bluez.device("4C:87:5D:98:4A:A4", "Headphones")
+        headphones = self.bluez.device("02:00:00:00:00:20", "Headphones")
         headphones.update(connected=True, paired=True)
         await asyncio.sleep(0.05)
 
-        state = await self.plugin.disconnect_host("4C:87:5D:98:4A:A4")
+        state = await self.plugin.disconnect_host("02:00:00:00:00:20")
 
         self.assertEqual(self.bluez.disconnect_requests, [])
         self.assertTrue(headphones.connected)
@@ -269,7 +269,7 @@ class ForgettingAPairedHost(ConnectionsCase):
     async def test_forgetting_one_host_keeps_the_others(self):
         other_address = "AA:BB:CC:DD:EE:01"
         await self.plugin.disconnect_host(HOST_ADDRESS)
-        await self.pair(other_address, "living-room-pc")
+        await self.pair(other_address, "test-host-2")
 
         state = await self.plugin.forget_host(HOST_ADDRESS)
 
@@ -301,12 +301,12 @@ class ForgettingAPairedHost(ConnectionsCase):
         self.assertEqual(deckpad_work_in_progress(), [])
 
     async def test_the_deck_s_other_bluetooth_devices_are_never_removed(self):
-        headphones = self.bluez.device("4C:87:5D:98:4A:A4", "Headphones")
+        headphones = self.bluez.device("02:00:00:00:00:20", "Headphones")
         headphones.update(paired=True)
 
-        await self.plugin.forget_host("4C:87:5D:98:4A:A4")
+        await self.plugin.forget_host("02:00:00:00:00:20")
         await self.plugin.set_controller_mode(False)
-        await self.plugin.forget_host("4C:87:5D:98:4A:A4")
+        await self.plugin.forget_host("02:00:00:00:00:20")
 
         self.assertIn(headphones.path, self.bluez.devices)
         self.assertNotIn("RemoveDevice", [c[0] for c in self.bluez.calls])
@@ -315,7 +315,7 @@ class ForgettingAPairedHost(ConnectionsCase):
 class WithSeveralPairedHosts(ConnectionsCase):
     async def test_the_connected_host_is_listed_first(self):
         await self.plugin.set_controller_mode(True)
-        first = await self.pair("AA:BB:CC:DD:EE:01", "living-room-pc")
+        first = await self.pair("AA:BB:CC:DD:EE:01", "test-host-2")
         await self.plugin.disconnect_host("AA:BB:CC:DD:EE:01")
         await self.pair()
 
@@ -325,14 +325,14 @@ class WithSeveralPairedHosts(ConnectionsCase):
             state["hosts"],
             [
                 {"address": HOST_ADDRESS, "name": HOST_NAME, "connected": True},
-                {"address": "AA:BB:CC:DD:EE:01", "name": "living-room-pc", "connected": False},
+                {"address": "AA:BB:CC:DD:EE:01", "name": "test-host-2", "connected": False},
             ],
         )
         self.assertFalse(self.bluez.devices[first].connected)
 
     async def test_a_host_paired_while_another_is_connected_takes_over(self):
         await self.plugin.set_controller_mode(True)
-        first = await self.pair("AA:BB:CC:DD:EE:01", "living-room-pc")
+        first = await self.pair("AA:BB:CC:DD:EE:01", "test-host-2")
         await when(self.plugin, lambda s: s["connection"] == "connected")
 
         second = await self.pair()
@@ -342,7 +342,7 @@ class WithSeveralPairedHosts(ConnectionsCase):
             state["hosts"],
             [
                 {"address": HOST_ADDRESS, "name": HOST_NAME, "connected": True},
-                {"address": "AA:BB:CC:DD:EE:01", "name": "living-room-pc", "connected": False},
+                {"address": "AA:BB:CC:DD:EE:01", "name": "test-host-2", "connected": False},
             ],
         )
         self.assertEqual(self.bluez.disconnect_requests, [first])

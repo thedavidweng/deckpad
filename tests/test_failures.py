@@ -179,7 +179,7 @@ class PanelActionsThatFail(FailureCase):
 
         self.assertEqual([h["address"] for h in state["hosts"]], [HOST_ADDRESS])
         self.assertEqual(state["error"]["code"], "forget_failed")
-        self.assertEqual(state["error"]["title"], "Could not forget mbp2019")
+        self.assertEqual(state["error"]["title"], "Could not forget test-host")
         self.assertIn("Steam's Bluetooth settings", state["error"]["message"])
 
     async def test_the_next_action_that_works_clears_the_error(self):
@@ -198,7 +198,7 @@ class PanelActionsThatFail(FailureCase):
         state = await self.plugin.disconnect_host(HOST_ADDRESS)
 
         self.assertEqual(state["error"]["code"], "disconnect_failed")
-        self.assertEqual(state["error"]["title"], "Could not disconnect mbp2019")
+        self.assertEqual(state["error"]["title"], "Could not disconnect test-host")
 
     async def test_failed_disconnect_does_not_pause_a_later_reconnection(self):
         self.bluez.reject_disconnect = "Not Connected"

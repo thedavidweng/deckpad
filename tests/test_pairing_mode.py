@@ -172,7 +172,7 @@ class ServiceAuthorization(PluginTestCase):
         await self.plugin.set_controller_mode(True)
 
     async def test_a_device_that_is_not_a_paired_host_is_refused(self):
-        stranger = self.bluez.device("4C:87:5D:98:4A:A4", "Someone's phone")
+        stranger = self.bluez.device("02:00:00:00:00:20", "Someone's phone")
         stranger.update(paired=True)
 
         self.assertFalse(await self.bluez.device_uses_a_service(stranger.path))
@@ -194,7 +194,7 @@ class ServiceAuthorization(PluginTestCase):
 
     async def test_open_pairing_does_not_authorize_an_unrelated_device(self):
         await self.plugin.set_pairing_mode(True)
-        stranger = self.bluez.device("4C:87:5D:98:4A:A4", "Headphones")
+        stranger = self.bluez.device("02:00:00:00:00:20", "Headphones")
         stranger.update(paired=True)
         self.assertFalse(await self.bluez.device_uses_a_service(stranger.path))
 
@@ -364,7 +364,7 @@ class LeavingWithAPairedHostConnected(PluginTestCase):
         self.assertEqual(self.bluez.disconnect_requests, [])
 
     async def test_devices_that_never_used_deckpad_are_left_alone(self):
-        headphones = self.bluez.device("4C:87:5D:98:4A:A4", "Headphones")
+        headphones = self.bluez.device("02:00:00:00:00:20", "Headphones")
         headphones.update(connected=True)
         await asyncio.sleep(0.05)
 

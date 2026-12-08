@@ -15,7 +15,7 @@ from deckpad.link_monitor import FALLBACK_REPORT_INTERVAL, LinkMonitor
 
 PERIPHERAL = 0x01
 CENTRAL = 0x00
-HOST = bytes.fromhex("69e9c3d3f938")  # 38:F9:D3:C3:E9:69, little-endian
+HOST = bytes.fromhex("100000000002")  # 02:00:00:00:00:10, little-endian
 
 
 def le_enhanced_connection_complete(handle, role, interval, status=0):

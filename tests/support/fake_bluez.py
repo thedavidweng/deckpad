@@ -19,8 +19,8 @@ from dbus_fast.service import PropertyAccess, ServiceInterface, dbus_property, m
 
 STEAM_AGENT = ("steam", "/steam/agent")
 ADAPTER_PATH = "/org/bluez/hci0"
-HOST_ADDRESS = "38:F9:D3:C3:E9:69"
-HOST_NAME = "mbp2019"
+HOST_ADDRESS = "02:00:00:00:00:10"
+HOST_NAME = "test-host"
 
 _FAILED = "org.bluez.Error.Failed"
 _ALREADY_EXISTS = "org.bluez.Error.AlreadyExists"
@@ -38,7 +38,7 @@ class _Adapter(ServiceInterface):
 
     @dbus_property(access=PropertyAccess.READ)
     def Address(self) -> "s":  # noqa: F821 — D-Bus signature
-        return "E8:FB:1C:43:F3:44"
+        return "02:00:00:00:00:AB"
 
     @dbus_property(access=PropertyAccess.READ)
     def Powered(self) -> "b":  # noqa: F821 — D-Bus signature

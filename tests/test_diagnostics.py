@@ -42,7 +42,7 @@ class Diagnostics(PluginTestCase):
 
         self.assertIn("Controller Mode: on", diagnostics["text"])
         self.assertIn("Bluetooth service: running", diagnostics["text"])
-        self.assertNotIn("E8:FB:1C:43:F3:44", diagnostics["text"])
+        self.assertNotIn("02:00:00:00:00:AB", diagnostics["text"])
         self.assertIn("dbus-fast 5.2.0", diagnostics["text"])
 
     async def test_they_list_paired_hosts(self):
@@ -56,7 +56,7 @@ class Diagnostics(PluginTestCase):
 
         self.assertIn("Host 1 (connected)", diagnostics["text"])
         self.assertNotIn(HOST_ADDRESS, diagnostics["text"])
-        self.assertNotIn("mbp2019", diagnostics["text"])
+        self.assertNotIn("test-host", diagnostics["text"])
 
     async def test_permission_failure_is_unknown_instead_of_a_stopped_service(self):
         with mock.patch.object(bluez, "service_pid", side_effect=bluez.BluezError(

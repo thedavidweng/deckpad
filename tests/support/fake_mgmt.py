@@ -21,7 +21,7 @@ LE_MAX_CONN_INTERVAL = 0x0018
 class FakeMgmtKernel:
     def __init__(self, index=0, conn_interval=(24, 40)):
         self.index = index
-        self.address = "E8:FB:1C:43:F3:44"
+        self.address = "02:00:00:00:00:AB"
         # TLV type -> u16 value. A few other parameters, as the kernel returns ~30 of them.
         self.config = {0x0000: 0, 0x000A: 0x0800, LE_MIN_CONN_INTERVAL: conn_interval[0],
                        LE_MAX_CONN_INTERVAL: conn_interval[1], 0x0019: 0, 0x001A: 42}
