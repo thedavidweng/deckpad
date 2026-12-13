@@ -9,7 +9,7 @@ import asyncio
 import logging
 import os
 
-from .gamepad_report import AT_REST, DECK_STATE_REPORT_SIZE, gamepad_report, is_quit_combo
+from .gamepad_report import AT_REST, DECK_STATE_REPORT_SIZE, gamepad_report, is_deck_state_report, is_quit_combo
 from .report_pacer import ReportPacer
 
 log = logging.getLogger("deckpad.deck_controls")
@@ -137,8 +137,9 @@ class DeckControls:
                 self._loop = None
 
     def _readable(self):
-        latest = None
+        latest_raw = None
         # hidraw returns one whole report per read; draining them all keeps only the newest state.
+        # Conversion runs once on the latest raw report rather than on every packet in the burst.
         while True:
             try:
                 data = os.read(self._fd, DECK_STATE_REPORT_SIZE)
@@ -150,9 +151,11 @@ class DeckControls:
             if not data:
                 self._lost("end of file")
                 return
-            report = gamepad_report(data)
-            if report is not None:
-                latest = report
+            if is_deck_state_report(data):
+                latest_raw = data
+        if latest_raw is None:
+            return
+        latest = gamepad_report(latest_raw)
         if latest is None:
             return
         if self._on_quit_combo is not None and is_quit_combo(latest) and self._quit_combo_enabled():

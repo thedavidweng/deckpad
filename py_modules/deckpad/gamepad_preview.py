@@ -24,6 +24,7 @@ class GamepadPreview:
         self._published = None
         self._timer = None
         self._task = None
+        self._loop = None
 
     @property
     def watching(self):
@@ -51,6 +52,7 @@ class GamepadPreview:
     def close(self):
         """Synchronous, so it can run during plugin unload."""
         self._watching = False
+        self._loop = None
         self._cancel_timer()
         if self._task is not None:
             self._task.cancel()
@@ -65,8 +67,13 @@ class GamepadPreview:
             # The previous report is still crossing to the frontend; the timer picks up this one next.
             self._published = None
         else:
-            self._task = asyncio.get_running_loop().create_task(self._send(describe(self._latest)))
-        self._timer = asyncio.get_running_loop().call_later(self._interval, self._flush)
+            self._task = self._event_loop().create_task(self._send(describe(self._latest)))
+        self._timer = self._event_loop().call_later(self._interval, self._flush)
+
+    def _event_loop(self):
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
+        return self._loop
 
     async def _send(self, described):
         try:
