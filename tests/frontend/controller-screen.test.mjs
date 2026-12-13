@@ -1,11 +1,31 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 
 // Compile with the TypeScript compiler already used by the official Decky Rollup preset.
 const ts = createRequire(import.meta.resolve('@decky/rollup'))('typescript');
+
+// Transpile and evaluate the real extracted modules so tests exercise them rather than mocks.
+function compileSource(path) {
+  const source = readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
+  return ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
+    fileName: path,
+  }).outputText;
+}
+
+const REAL_MODULES = new Map([
+  ['./status_copy', 'status_copy.ts'],
+  ['./qam_sections', 'qam_sections.tsx'],
+]);
+
+function loadRealModule(name, require) {
+  const exports = {};
+  runInNewContext(compileSource(REAL_MODULES.get(name)), { console, exports, require });
+  return exports;
+}
 
 async function screen(store) {
   const effects = [], calls = [];
@@ -33,17 +53,17 @@ async function screen(store) {
     },
     './gamepad_outline': { GamepadOutline: () => null },
   };
-  const source = await readFile(new URL('../../src/controller_screen.tsx', import.meta.url), 'utf8');
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
-    fileName: 'controller_screen.tsx',
-  }).outputText;
+  const realCache = {};
   const exports = {};
   const require = name => {
+    if (REAL_MODULES.has(name)) {
+      realCache[name] ??= loadRealModule(name, require);
+      return realCache[name];
+    }
     assert.ok(Object.hasOwn(sources, name), `unexpected import: ${name}`);
     return sources[name];
   };
-  runInNewContext(compiled, { window, console, exports, require });
+  runInNewContext(compileSource('controller_screen.tsx'), { window, console, exports, require });
   const tree = exports.ControllerScreen();
   return { window, effects, calls, tree, exports };
 }
@@ -110,11 +130,6 @@ test('capturing consumes game controls and leaves Steam menu button events alone
 });
 
 async function plugin(overrides) {
-  const source = await readFile(new URL('../../src/index.tsx', import.meta.url), 'utf8');
-  const ast = ts.createSourceFile('index.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const imports = new Map(ast.statements.filter(ts.isImportDeclaration).map(node => [
-    node.moduleSpecifier.text, node.importClause.namedBindings.elements.map(binding => binding.propertyName?.text ?? binding.name.text),
-  ]));
   const bindings = {
     definePlugin: factory => factory,
     routerHook: { addRoute() {}, removeRoute() {} },
@@ -122,16 +137,28 @@ async function plugin(overrides) {
     restoreSteamMenus: () => { throw new Error('enable failed'); },
     jsx: () => null,
     jsxs: () => null,
+    Fragment: 'Fragment',
     ...overrides,
   };
-  imports.set('react/jsx-runtime', ['jsx', 'jsxs', 'Fragment']);
-  const compiled = ts.transpileModule(source, {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
-    fileName: 'index.tsx',
-  }).outputText;
+  const realCache = {};
+  const mockCache = {};
+  const require = name => {
+    if (REAL_MODULES.has(name)) {
+      realCache[name] ??= loadRealModule(name, require);
+      return realCache[name];
+    }
+    // Every other import is a mock: any named binding resolves to the override or a noop.
+    mockCache[name] ??= new Proxy({}, {
+      get: (_, key) => {
+        if (key === '__esModule') return true;
+        if (typeof key !== 'string') return undefined;
+        return bindings[key] ?? (() => null);
+      },
+    });
+    return mockCache[name];
+  };
   const exports = {};
-  const require = name => Object.fromEntries(imports.get(name).map(key => [key, bindings[key] ?? (() => null)]));
-  runInNewContext(compiled, { console, exports, require });
+  runInNewContext(compileSource('index.tsx'), { console, exports, require });
   return exports.default();
 }
 

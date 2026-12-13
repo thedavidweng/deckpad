@@ -22,17 +22,36 @@ const WIDTH = 360;
 // The drawing's viewBox is 999 x 701.
 const HEIGHT = Math.round((WIDTH * 701) / 999);
 
+// Shared empty set so a report with no held buttons does not allocate one per frame.
+const EMPTY_HELD = new Set<string>();
+
+const PREVIEW_STYLE = { display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" } as const;
+const XBOX_STYLE = { color: "#dcdedf" } as const;
+const TRIGGERS_STYLE = { display: "flex", gap: "24px", fontSize: "14px", opacity: 0.8 } as const;
+const TRIGGER_ROW_STYLE = { display: "flex", alignItems: "center", gap: "8px" } as const;
+const TRIGGER_TRACK_STYLE = {
+  width: "120px",
+  height: "8px",
+  borderRadius: "4px",
+  background: "rgba(255,255,255,0.15)",
+} as const;
+const TRIGGER_FILL_STYLE = {
+  height: "100%",
+  borderRadius: "4px",
+  background: "#1a9fff",
+} as const;
+
 export function GamepadOutline({ report }: { report: GamepadPreview | null }) {
   if (!XboxOutline) return <GamepadIcon size={72} />;
-  const held = new Set(report?.buttons ?? []);
+  const held = report?.buttons.length ? new Set(report.buttons) : EMPTY_HELD;
   const lt = report?.left_trigger ?? 0;
   const rt = report?.right_trigger ?? 0;
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" }}>
+    <div style={PREVIEW_STYLE}>
       <XboxOutline
         width={WIDTH}
         height={HEIGHT}
-        style={{ color: "#dcdedf" }}
+        style={XBOX_STYLE}
         highlightSouth={held.has("a")}
         highlightEast={held.has("b")}
         highlightWest={held.has("x")}
@@ -57,7 +76,7 @@ export function GamepadOutline({ report }: { report: GamepadPreview | null }) {
         rightJoystickX={report?.right_stick[0] ?? 0}
         rightJoystickY={report?.right_stick[1] ?? 0}
       />
-      <div style={{ display: "flex", gap: "24px", fontSize: "14px", opacity: 0.8 }}>
+      <div style={TRIGGERS_STYLE}>
         <TriggerBar label="LT" value={lt} />
         <TriggerBar label="RT" value={rt} />
       </div>
@@ -68,16 +87,11 @@ export function GamepadOutline({ report }: { report: GamepadPreview | null }) {
 // The drawing only lights a trigger on or off; the bar shows how far it is pulled.
 function TriggerBar({ label, value }: { label: string; value: number }) {
   return (
-    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+    <div style={TRIGGER_ROW_STYLE}>
       <span>{label}</span>
-      <div style={{ width: "120px", height: "8px", borderRadius: "4px", background: "rgba(255,255,255,0.15)" }}>
+      <div style={TRIGGER_TRACK_STYLE}>
         <div
-          style={{
-            width: `${Math.round(value * 100)}%`,
-            height: "100%",
-            borderRadius: "4px",
-            background: "#1a9fff",
-          }}
+          style={{ ...TRIGGER_FILL_STYLE, width: `${Math.round(value * 100)}%` }}
         />
       </div>
     </div>
