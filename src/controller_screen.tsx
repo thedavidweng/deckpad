@@ -2,6 +2,13 @@ import { Focusable, GamepadButton, GamepadEvent, Navigation } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
 import { ControllerModeState, connectedHostName, hostNames, useControllerModeState, useGamepadPreview } from "./backend";
 import { GamepadOutline } from "./gamepad_outline";
+import {
+  BACKEND_CONNECTING,
+  CONNECTED_DETAIL,
+  DISCONNECTED_LABEL,
+  RECONNECT_HINT,
+  RECOVERY_DETAIL,
+} from "./status_copy";
 
 export const CONTROLLER_SCREEN_ROUTE = "/deckpad/controller";
 
@@ -90,16 +97,40 @@ export function closeControllerScreen() {
 }
 
 function headline(state: ControllerModeState | null): [string, string] {
-  if (!state) return ["DeckPad", "Connecting to the DeckPad backend…"];
-  if (state.status === "recovering") return ["Waiting for Bluetooth", "Controller Mode resumes as soon as it is back."];
+  if (!state) return ["DeckPad", BACKEND_CONNECTING];
+  if (state.status === "recovering") return ["Waiting for Bluetooth", RECOVERY_DETAIL];
   if (state.status !== "on") return ["Controller Mode is off", "Press B to go back."];
   if (state.connection === "connected") {
     const name = connectedHostName(state.hosts, hostNames(state.hosts));
-    return [`Connected to ${name ?? "a paired device"}`, "Your controls are going to this device."];
+    return [`Connected to ${name ?? "a paired device"}`, CONNECTED_DETAIL];
   }
-  if (state.connection === "paused") return ["Disconnected", "Allow reconnecting in DeckPad's panel."];
-  return ["Waiting for a paired device", "It reconnects on its own, or connect to this Deck from its Bluetooth settings."];
+  if (state.connection === "paused") return [DISCONNECTED_LABEL, "Allow reconnecting in DeckPad's panel."];
+  return ["Waiting for a paired device", RECONNECT_HINT];
 }
+
+
+const SCREEN_STYLE = {
+  height: "100%",
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "center",
+  justifyContent: "center",
+  textAlign: "center",
+  // Clear Steam's header and footer, which overlay the route.
+  padding: "40px 24px 48px",
+  boxSizing: "border-box",
+  gap: "8px",
+} as const;
+
+const TITLE_STYLE = { fontSize: "20px", fontWeight: "bold" } as const;
+const DETAIL_STYLE = { fontSize: "14px", opacity: 0.8 } as const;
+const HINT_STYLE = { fontSize: "12px", opacity: 0.7, maxWidth: "720px" } as const;
+const CLOSE_STYLE = {
+  fontSize: "14px",
+  padding: "6px 24px",
+  borderRadius: "4px",
+  background: "rgba(255,255,255,0.1)",
+} as const;
 
 export function ControllerScreen() {
   const state = useControllerModeState();
@@ -154,24 +185,13 @@ export function ControllerScreen() {
       // Steam's footer takes its hints from the focused element first, and null hides one. With the
       // menus off, Steam's own "Menu" hint for the Steam button would point at nothing.
       actionDescriptionMap={menusOff ? STEAM_MENU_HINTS_HIDDEN : undefined}
-      style={{
-        height: "100%",
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        textAlign: "center",
-        // Clear Steam's header and footer, which overlay the route.
-        padding: "40px 24px 48px",
-        boxSizing: "border-box",
-        gap: "8px",
-      }}
+      style={SCREEN_STYLE}
     >
-      <div style={{ fontSize: "20px", fontWeight: "bold" }}>{title}</div>
-      <div style={{ fontSize: "14px", opacity: 0.8 }}>{detail}</div>
+      <div style={TITLE_STYLE}>{title}</div>
+      <div style={DETAIL_STYLE}>{detail}</div>
       <GamepadOutline report={report} />
       {capturing && (
-        <div style={{ fontSize: "12px", opacity: 0.7, maxWidth: "720px" }}>
+        <div style={HINT_STYLE}>
           {menusOff
             ? "Steam on this Deck ignores the controls while this screen is open, and the Steam and … buttons go to the connected device. To leave, hold Menu + View + L1 + R1 to turn off Controller Mode, or tap Close."
             : "Steam on this Deck ignores the controls while this screen is open. To leave, press the … button and select Close Controller Screen in DeckPad, or press the Steam button."}
@@ -183,7 +203,7 @@ export function ControllerScreen() {
         // or the backend.
         <div
           onClick={closeControllerScreen}
-          style={{ fontSize: "14px", padding: "6px 24px", borderRadius: "4px", background: "rgba(255,255,255,0.1)" }}
+          style={CLOSE_STYLE}
         >
           Close
         </div>
