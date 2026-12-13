@@ -13,10 +13,9 @@ import threading
 from . import connection_interval, errors
 from .bluetooth_watch import BluetoothWatch
 from .connections import Connections
-from .deck_controls import DeckControls
 from .gamepad_preview import GamepadPreview
-from .link_monitor import FALLBACK_REPORT_INTERVAL, LinkMonitor
 from .hosts import PairedHosts
+from .input_session import InputSession
 from .pairing import PairingMode
 from .peripheral import Peripheral, restore_leftover_device_id
 from .settings import Settings
@@ -38,12 +37,6 @@ UNINSTALL_TIMEOUT = 3.0
 # takes a few seconds.
 RECOVERY_TIMEOUT = 20.0
 RECOVERY_RETRY_DELAY = 1.0
-
-CONTROLS_UNAVAILABLE = (
-    "DeckPad cannot read the Deck's controls right now, so the connected device gets no input. DeckPad "
-    "keeps trying; if this lasts, restart the Deck."
-)
-
 
 class ControllerMode:
     def __init__(
@@ -70,16 +63,18 @@ class ControllerMode:
         # Recent errors, for diagnostics after the panel has cleared them.
         self._error_history = collections.deque(maxlen=10)
         self._peripheral = None
-        self._deck_controls = None
-        self._link = None
-        self._shorter_interval = None
         self._watch = None
-        # Report counts for the current session, for diagnostics.
-        self._reports = _ReportCount()
         self._tasks = Tasks()
         self._recovery_task = None
         self._closed = False
         self._preview = GamepadPreview(on_gamepad_report or _ignore)
+        self._input = InputSession(
+            self._preview,
+            self._settings,
+            interval_state_path,
+            on_change=self._controls_changed,
+            on_quit_combo=self._quit_combo_pressed,
+        )
         self._pairing = PairingMode(on_change=self._pairing_changed, on_paired=self._paired_hosts.add)
         self._connections = Connections(self._paired_hosts, self._pairing, on_change=self._changed)
 
@@ -98,11 +93,7 @@ class ControllerMode:
             "pairing": self._pairing.status,
             "connection": self._connections.status,
             "advertising": self._peripheral.advertising if self._peripheral is not None else None,
-            "controls_reading": self._deck_controls.available if self._deck_controls is not None else None,
-            "controls_problem": self._deck_controls.problem if self._deck_controls is not None else None,
-            "link_intervals": self._link.intervals() if self._link is not None else [],
-            "reports_delivered": self._reports.delivered,
-            "reports_undelivered": self._reports.undelivered,
+            **self._input.diagnostics(),
             "errors": errors_seen,
         }
 
@@ -113,17 +104,10 @@ class ControllerMode:
             "status": self._status,
             "error": error.to_dict() if error else None,
             "pairing": self._pairing.snapshot(),
-            "controls": self._controls_state(),
+            "controls": self._input.controls_state(),
             "quit_combo": self._settings.quit_combo,
             **self._connections.snapshot(),
         }
-
-    def _controls_state(self):
-        if self._deck_controls is None:
-            return None
-        if self._deck_controls.available:
-            return {"available": True, "message": None}
-        return {"available": False, "message": CONTROLS_UNAVAILABLE}
 
     async def set_enabled(self, enabled):
         async with self._lock:
@@ -173,16 +157,14 @@ class ControllerMode:
                 try:
                     if enabled:
                         # Before the advertisement goes up, so a host connecting to pair keeps its interval.
-                        self._update_interval(pairing=True)
+                        self._input.set_pairing(True)
                         await self._pairing.open()
                     else:
                         await self._pairing.close()
                 except asyncio.CancelledError:
                     # A cancelled reply cannot tell us whether BlueZ registered the advertisement.
                     # Closing the Session's bus revokes even registrations we never got to record.
-                    self._end_session()
-                    self._status = OFF
-                    self._tasks.spawn(self._changed())
+                    self._abort_session()
                     raise
         return self.snapshot()
 
@@ -298,9 +280,7 @@ class ControllerMode:
                 log.info("Controller Mode on")
                 await self._set_status(ON)
         except asyncio.CancelledError:
-            self._end_session()
-            self._status = OFF
-            self._tasks.spawn(self._changed())
+            self._abort_session()
             raise
         except errors.ControllerModeError as e:
             self._record_error(e)
@@ -310,7 +290,7 @@ class ControllerMode:
     async def _open_session(self):
         """Returns False if unload began meanwhile. On failure, releases everything and raises."""
         peripheral = Peripheral(
-            listener=_Listeners(self._pairing, self._connections, self._paired_hosts, self._reset_reports),
+            listener=_Listeners(self._pairing, self._connections, self._paired_hosts, self._input.reset_reports),
             paired_hosts=self._paired_hosts,
         )
         watch = BluetoothWatch(lambda reason: self._session_lost(watch, reason))
@@ -326,7 +306,7 @@ class ControllerMode:
                 return False
             # Input first: the connection interval range must be set before any advertisement lets a
             # host connect, because the kernel only asks for it when the connection comes up.
-            self._start_deck_controls(peripheral)
+            self._input.start(peripheral)
             self._pairing.attach(peripheral)
             self._connections.attach(peripheral)
             await self._connections.reconcile()
@@ -352,7 +332,7 @@ class ControllerMode:
         returned still open so `_stop` can tear it down in order."""
         self._pairing.detach()
         self._connections.detach()
-        self._stop_deck_controls()
+        self._input.stop()
         self._preview.reset()
         if self._watch is not None:
             self._watch.stop()
@@ -422,62 +402,20 @@ class ControllerMode:
                     await self._set_status(OFF)
                     return
 
+    def _abort_session(self):
+        self._end_session()
+        self._status = OFF
+        self._tasks.spawn(self._changed())
+
     async def _pairing_changed(self):
-        self._update_interval(pairing=self._pairing.accepting)
+        self._input.set_pairing(self._pairing.accepting)
         # Once pairing mode closes, paired hosts get their reconnect advertisement back.
         await self._connections.reconcile()
         await self._changed()
 
-    def _start_deck_controls(self, peripheral):
-        report_interval = lambda: FALLBACK_REPORT_INTERVAL  # noqa: E731
-        index = peripheral.adapter_index
-        # Both need root: MGMT configuration commands and HCI event filters are privileged.
-        if os.geteuid() == 0 and index is not None:
-            if self._interval_state_path:
-                self._shorter_interval = connection_interval.ShorterInterval(index, self._interval_state_path)
-                self._update_interval(pairing=False)
-            self._link = LinkMonitor(index)
-            self._link.start()
-            report_interval = self._link.report_interval
-        self._reports = _ReportCount()
-
-        def send(report):
-            delivered = peripheral.send_gamepad_report(report)
-            self._reports.count(delivered)
-            self._preview.show(report)
-            return delivered
-
-        self._deck_controls = DeckControls(
-            send,
-            report_interval,
-            self._controls_changed,
-            on_quit_combo=self._quit_combo_pressed,
-            quit_combo_enabled=lambda: self._settings.quit_combo,
-        )
-        self._deck_controls.start()
-
     def _controls_changed(self):
         if self._status == ON:
             self._tasks.spawn(self._changed())
-
-    def _reset_reports(self):
-        if self._deck_controls is not None:
-            self._deck_controls.reset_reports()
-
-    def _stop_deck_controls(self):
-        if self._deck_controls is not None:
-            self._deck_controls.stop()
-            self._deck_controls = None
-        if self._link is not None:
-            self._link.stop()
-            self._link = None
-        if self._shorter_interval is not None:
-            self._shorter_interval.close()
-            self._shorter_interval = None
-
-    def _update_interval(self, pairing):
-        if self._shorter_interval is not None:
-            self._shorter_interval.update(pairing)
 
     async def _set_status(self, status):
         self._status = status
@@ -519,15 +457,3 @@ class _Listeners:
 
     def device_removed(self, path, device):
         self._connections.device_removed(path, device)
-
-
-class _ReportCount:
-    def __init__(self):
-        self.delivered = 0
-        self.undelivered = 0
-
-    def count(self, delivered):
-        if delivered:
-            self.delivered += 1
-        else:
-            self.undelivered += 1
