@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from deckpad.deck_controls import DeckControls
-from deckpad.gamepad_report import AT_REST
+from deckpad.gamepad_report import AT_REST, gamepad_report
 from tests.support.deck_state import deck_state_report
 
 
@@ -59,3 +59,33 @@ class ControllerLoss(unittest.IsolatedAsyncioTestCase):
                 deck_state_report("MENU", "VIEW", "LB", "RB"), BlockingIOError()]):
             controls._readable()
         self.assertEqual(quit_calls, [True])
+
+class BurstsOfPackets(unittest.IsolatedAsyncioTestCase):
+    async def test_a_burst_converts_only_the_latest_valid_packet(self):
+        """Five packets in one drain: conversion runs once, on the newest valid state report."""
+        stale = deck_state_report("A")
+        latest = deck_state_report("B")
+        invalid = bytearray(deck_state_report("X"))
+        invalid[2] = 0x04  # not a state report
+        noise = b"\x00" * 10  # too short
+        packets = [bytes(stale), bytes(invalid), bytes(noise), bytes(latest), bytes(stale), BlockingIOError()]
+        # `latest` is not the last packet read: the final state report (stale/A) is newer.
+        expected_newest = bytes(stale)
+
+        offered = []
+        controls = DeckControls(lambda _: True, 0.05)
+        self.addCleanup(controls.stop)
+        controls._running = True
+        controls._pacer.offer = lambda report: offered.append(report)
+
+        calls = []
+        real = gamepad_report
+        def counting(data):
+            calls.append(data)
+            return real(data)
+        with patch("deckpad.deck_controls.os.read", side_effect=packets), \
+                patch("deckpad.deck_controls.gamepad_report", side_effect=counting):
+            controls._readable()
+
+        self.assertEqual(calls, [expected_newest])
+        self.assertEqual(len(offered), 1)

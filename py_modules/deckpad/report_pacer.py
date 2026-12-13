@@ -25,6 +25,7 @@ class ReportPacer:
         self._pending = None
         self._timer = None
         self._closed = False
+        self._loop = None
 
     def offer(self, report):
         if self._closed:
@@ -46,6 +47,7 @@ class ReportPacer:
 
     def close(self):
         self._closed = True
+        self._loop = None
         self.reset()
 
     def reset(self):
@@ -67,7 +69,9 @@ class ReportPacer:
         # Forgetting undelivered state makes the next offer go out even if it is unchanged, so a host
         # that starts listening gets the current state rather than nothing.
         self._delivered = report if delivered else None
-        self._timer = asyncio.get_running_loop().call_later(self._interval(), self._tick)
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
+        self._timer = self._loop.call_later(self._interval(), self._tick)
 
     def _tick(self):
         self._timer = None

@@ -201,6 +201,20 @@ class TheControllerScreensDrawing(unittest.TestCase):
         self.assertEqual(drawn["left_trigger"], 1)
         self.assertAlmostEqual(drawn["right_trigger"], 0.5, places=2)
 
+class AllSixteenDPadNibbles(unittest.TestCase):
+    def test_every_nibble_maps_to_the_right_hat(self):
+        # Byte 9 low nibble: bit 0 up, bit 1 right, bit 2 left, bit 3 down.
+        expected = {
+            0x0: 0, 0x1: 1, 0x2: 3, 0x3: 2, 0x4: 7, 0x5: 8, 0x6: 0, 0x7: 1,
+            0x8: 5, 0x9: 0, 0xA: 4, 0xB: 3, 0xC: 6, 0xD: 7, 0xE: 5, 0xF: 0,
+        }
+        for nibble, hat in expected.items():
+            with self.subTest(nibble=hex(nibble)):
+                data = bytearray(deck_state_report())
+                data[9] = (data[9] & 0xF0) | nibble
+                self.assertEqual(fields(gamepad_report(bytes(data)))["hat"], hat)
+
+
 
 if __name__ == "__main__":
     unittest.main()
