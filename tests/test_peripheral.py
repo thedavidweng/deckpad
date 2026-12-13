@@ -2,10 +2,72 @@
 
 import asyncio
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
+
+from dbus_fast import MessageType
 
 from deckpad import peripheral, bluez
 from tests.support.plugin_case import PluginTestCase
+
+
+class ConnectedDeviceCache(unittest.TestCase):
+    def test_load_update_and_removal_track_connected_device_paths(self):
+        listener = peripheral._NoListener()
+        target_changes = []
+        listener.report_target_changed = lambda: target_changes.append(True)
+        session = peripheral.Peripheral(listener=listener, paired_hosts=("02:00:00:00:00:10",))
+        path = "/org/bluez/hci0/dev_02_00_00_00_00_10"
+        other = "/org/bluez/hci0/dev_02_00_00_00_00_11"
+        session._load_devices({
+            path: {bluez.DEVICE: {"Address": "02:00:00:00:00:10", "Connected": True}},
+            other: {bluez.DEVICE: {"Address": "02:00:00:00:00:11", "Connected": False}},
+        })
+
+        self.assertEqual(session._connected_devices, {path})
+        self.assertEqual(session._connected_hosts(), [path])
+
+        session._update_device(path, {"Connected": False})
+        self.assertEqual(session._connected_devices, set())
+        self.assertEqual(target_changes, [True])
+        session._update_device(path, {"Connected": True})
+        self.assertEqual(session._connected_devices, {path})
+        self.assertEqual(target_changes, [True, True])
+
+        session._on_message(SimpleNamespace(
+            message_type=MessageType.SIGNAL,
+            member="InterfacesRemoved",
+            path="/org/bluez",
+            body=(path, [bluez.DEVICE]),
+        ))
+        self.assertEqual(session._connected_devices, set())
+        self.assertNotIn(path, session._devices)
+        self.assertEqual(len(target_changes), 3)
+
+    def test_report_delivery_uses_the_cached_connected_host_state(self):
+        class Gamepad:
+            notifying = True
+            value = b""
+            emissions = 0
+
+            def emit_properties_changed(self, _):
+                self.emissions += 1
+
+        session = peripheral.Peripheral()
+        path = "/org/bluez/hci0/dev_02_00_00_00_00_10"
+        session._bus = object()
+        session._gamepad_input = Gamepad()
+        session._hosts.add(path)
+        session._load_devices({
+            path: {bluez.DEVICE: {"Address": "02:00:00:00:00:10", "Connected": True}},
+        })
+
+        self.assertTrue(session.send_gamepad_report(bytes(15)))
+        self.assertEqual(session._gamepad_input.emissions, 1)
+
+        session._update_device(path, {"Connected": False})
+        self.assertFalse(session.send_gamepad_report(bytes(15)))
+        self.assertEqual(session._gamepad_input.emissions, 1)
 
 
 class CancelledConnection(unittest.IsolatedAsyncioTestCase):

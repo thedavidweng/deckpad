@@ -13,6 +13,10 @@ def uuid16(short):
     return "0000%s-0000-1000-8000-00805f9b34fb" % short.lower()
 
 
+_HID_CONTROL_POINT_UUID = uuid16("2a4c")
+_PROTOCOL_MODE_UUID = uuid16("2a4e")
+
+
 def _offset(options):
     if "offset" not in options:
         return 0
@@ -22,8 +26,8 @@ def _offset(options):
     return offset.value
 
 
-def _read(value, flags, options):
-    if not any(flag in flags for flag in ("read", "encrypt-read")):
+def _read(value, readable, options):
+    if not readable:
         raise DBusError("org.bluez.Error.NotPermitted", "Value is not readable")
     offset = _offset(options)
     if offset > len(value):
@@ -44,6 +48,11 @@ class Descriptor(ServiceInterface):
         self._characteristic_path = characteristic.path
         self._uuid = uuid
         self._flags = list(flags)
+        self._readable = any(flag in self._flags for flag in ("read", "encrypt-read"))
+        self._writable = any(
+            flag in self._flags for flag in ("write", "encrypt-write", "write-without-response")
+        )
+        self._notifiable = "notify" in self._flags
         self.value = bytes(value)
 
     @dbus_property(access=PropertyAccess.READ)
@@ -60,7 +69,7 @@ class Descriptor(ServiceInterface):
 
     @method()
     def ReadValue(self, options: "a{sv}") -> "ay":  # noqa: F722, F821 — D-Bus signature
-        value = _read(self.value, self._flags, options)
+        value = _read(self.value, self._readable, options)
         self._application.host_seen(_device(options))
         return value
 
@@ -73,6 +82,11 @@ class Characteristic(ServiceInterface):
         self._service_path = service.path
         self._uuid = uuid
         self._flags = list(flags)
+        self._readable = any(flag in self._flags for flag in ("read", "encrypt-read"))
+        self._writable = any(
+            flag in self._flags for flag in ("write", "encrypt-write", "write-without-response")
+        )
+        self._notifiable = "notify" in self._flags
         self.value = bytes(value)
         # BlueZ calls StartNotify/StopNotify only on CCCD writes and app (re-)registration, never on
         # a paired host's disconnect or plain reconnect, so only those two calls may change this flag.
@@ -103,21 +117,21 @@ class Characteristic(ServiceInterface):
 
     @method()
     def ReadValue(self, options: "a{sv}") -> "ay":  # noqa: F722, F821 — D-Bus signature
-        value = _read(self.value, self._flags, options)
+        value = _read(self.value, self._readable, options)
         self.application.host_seen(_device(options))
         return value
 
     @method()
     def WriteValue(self, value: "ay", options: "a{sv}"):  # noqa: F722, F821 — D-Bus signature
-        if not any(flag in self._flags for flag in ("write", "encrypt-write", "write-without-response")):
+        if not self._writable:
             raise DBusError("org.bluez.Error.NotPermitted", "Value is not writable")
         if _offset(options) != 0:
             raise DBusError("org.bluez.Error.InvalidOffset", "Partial HID writes are not supported")
         if len(value) != len(self.value):
             raise DBusError("org.bluez.Error.InvalidValueLength", "Incorrect HID value length")
-        if self._uuid == uuid16("2a4c") and value not in (b"\x00", b"\x01"):
+        if self._uuid == _HID_CONTROL_POINT_UUID and value not in (b"\x00", b"\x01"):
             raise DBusError("org.bluez.Error.NotSupported", "Unknown HID control point")
-        if self._uuid == uuid16("2a4e") and value != b"\x01":
+        if self._uuid == _PROTOCOL_MODE_UUID and value != b"\x01":
             raise DBusError("org.bluez.Error.NotSupported", "Only Report Protocol is supported")
         # Suspend and rumble are accepted without side effects; Boot Protocol is not advertised.
         self.application.host_seen(_device(options))
@@ -131,7 +145,7 @@ class Characteristic(ServiceInterface):
         self._set_notifying(False)
 
     def _set_notifying(self, enabled):
-        if "notify" not in self._flags:
+        if not self._notifiable:
             raise DBusError("org.bluez.Error.NotSupported", "Value does not support notifications")
         if self.notifying != enabled:
             self.notifying = enabled

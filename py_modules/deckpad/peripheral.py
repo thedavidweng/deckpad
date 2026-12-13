@@ -115,6 +115,7 @@ class Peripheral:
         self.local_name = None
         # Remote devices as bluetoothd reports them, keyed by object path.
         self._devices = {}
+        self._connected_devices = set()
         # Devices that paired with DeckPad or used its GATT service in this session.
         self._hosts = set()
         self._advertising = False
@@ -237,7 +238,7 @@ class Peripheral:
         if gamepad is None or self._bus is None:
             return False
         gamepad.value = report
-        if not gamepad.notifying or not self._connected_hosts():
+        if not gamepad.notifying or not self._has_connected_host():
             return False
         gamepad.emit_properties_changed({"Value": report})
         return True
@@ -250,12 +251,21 @@ class Peripheral:
         if self._bus is not None:
             await bluez.remove_device(self._bus, self._adapter_path, path)
 
-    def _connected_hosts(self):
-        return sorted(
+    def _connected_host_paths(self):
+        return {
             path
-            for path, device in self._devices.items()
-            if device.get("Connected") and (path in self._hosts or device.get("Address") in self._paired_hosts)
+            for path in self._connected_devices
+            if path in self._hosts or self._devices.get(path, {}).get("Address") in self._paired_hosts
+        }
+
+    def _has_connected_host(self):
+        return any(
+            path in self._hosts or self._devices.get(path, {}).get("Address") in self._paired_hosts
+            for path in self._connected_devices
         )
+
+    def _connected_hosts(self):
+        return sorted(self._connected_host_paths())
 
     async def stop(self):
         """Safe to call repeatedly.
@@ -309,7 +319,7 @@ class Peripheral:
     def _host_seen(self, path):
         if path not in self._hosts and self._allow_service(path):
             self._hosts.add(path)
-            if self._devices.get(path, {}).get("Connected"):
+            if path in self._connected_devices:
                 self._listener.report_target_changed()
 
     def _allow_service(self, path):
@@ -322,9 +332,13 @@ class Peripheral:
         return [self._device(path) for path in sorted(self._devices)]
 
     def _load_devices(self, objects):
+        self._connected_devices.clear()
         for path, interfaces in objects.items():
             if bluez.DEVICE in interfaces:
-                self._devices[path] = _pick(bluez.device_properties(interfaces[bluez.DEVICE]))
+                device = _pick(bluez.device_properties(interfaces[bluez.DEVICE]))
+                self._devices[path] = device
+                if device.get("Connected"):
+                    self._connected_devices.add(path)
 
     def _on_message(self, msg):
         if msg.message_type != MessageType.SIGNAL:
@@ -334,10 +348,11 @@ class Peripheral:
         elif msg.member == "InterfacesAdded" and bluez.DEVICE in msg.body[1]:
             self._update_device(msg.body[0], bluez.device_properties(msg.body[1][bluez.DEVICE]))
         elif msg.member == "InterfacesRemoved" and bluez.DEVICE in msg.body[1]:
-            targets = self._connected_hosts()
+            targets = self._connected_host_paths()
             device = self._device(msg.body[0])
             self._devices.pop(msg.body[0], None)
-            if targets != self._connected_hosts():
+            self._connected_devices.discard(msg.body[0])
+            if targets != self._connected_host_paths():
                 self._listener.report_target_changed()
             try:
                 self._listener.device_removed(msg.body[0], device)
@@ -346,15 +361,19 @@ class Peripheral:
         return False
 
     def _update_device(self, path, changes):
-        targets = self._connected_hosts()
+        targets = self._connected_host_paths()
         before = self._device(path)
         self._devices[path] = dict(self._devices.get(path, {}), **_pick(changes))
         after = self._device(path)
+        if after.get("Connected"):
+            self._connected_devices.add(path)
+        else:
+            self._connected_devices.discard(path)
         try:
             self._listener.device_changed(path, before, after)
         except Exception:
             log.exception("Device change handler failed for %s", path)
-        if targets != self._connected_hosts():
+        if targets != self._connected_host_paths():
             self._listener.report_target_changed()
 
 

@@ -35,6 +35,40 @@ class Diagnostics(PluginTestCase):
         self.assertNotIn(threading.get_ident(), threads)
         self.assertEqual(dict(report["summary"])["Connection interval"], "15.00-20.00 ms")
 
+    async def test_privileged_device_id_and_interval_reads_overlap(self):
+        barrier = threading.Barrier(2)
+
+        def identity(*_):
+            barrier.wait(timeout=2)
+            return "bluez"
+
+        def interval(*_):
+            barrier.wait(timeout=2)
+            return (12, 16)
+
+        with mock.patch.object(diagnostics_module.os, "geteuid", return_value=0), \
+                mock.patch.object(diagnostics_module.device_id, "current", side_effect=identity), \
+                mock.patch.object(diagnostics_module.connection_interval, "current", side_effect=interval):
+            report = await self.plugin.get_diagnostics()
+
+        summary = dict(report["summary"])
+        self.assertEqual(summary["Controller Identity"], "BlueZ's own")
+        self.assertEqual(summary["Connection interval"], "15.00-20.00 ms")
+
+    async def test_the_controls_summary_is_computed_once_per_report(self):
+        calls = 0
+
+        def controls(state):
+            nonlocal calls
+            calls += 1
+            return "reading"
+
+        with mock.patch.object(diagnostics_module, "_controls_summary", side_effect=controls):
+            report = await self.plugin.get_diagnostics()
+
+        self.assertEqual(calls, 1)
+        self.assertEqual(dict(report["summary"])["Deck's controls"], "reading")
+
     async def test_they_describe_controller_mode_and_bluetooth(self):
         await self.plugin.set_controller_mode(True)
 

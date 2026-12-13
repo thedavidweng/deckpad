@@ -101,8 +101,7 @@ class _Process:
             if self.current(self.proc, self.pid) != self:
                 log.warning("DeviceID write refused: bluetoothd changed since the scan")
                 return False
-            mem.seek(address)
-            if mem.read(len(expected)) != expected:
+            if _read_at(mem, address, len(expected)) != expected:
                 log.warning("DeviceID write refused: bytes changed since the scan")
                 return False
             mem.seek(address)
@@ -110,20 +109,35 @@ class _Process:
             if written != len(replacement):
                 # Undo only the prefix this write owns. A changed process or external edit must
                 # never be overwritten, even when our own write failed.
-                mem.seek(address)
                 if (self.current(self.proc, self.pid) == self
-                        and mem.read(len(expected)) == replacement[:written] + expected[written:]):
+                        and _read_at(mem, address, len(expected)) == replacement[:written] + expected[written:]):
                     mem.seek(address)
                     if mem.write(expected) != len(expected):
                         raise OSError("Incomplete DeviceID rollback")
-                    mem.seek(address)
-                    if mem.read(len(expected)) != expected:
+                    if _read_at(mem, address, len(expected)) != expected:
                         raise OSError("DeviceID rollback verification failed")
                 raise OSError("Incomplete DeviceID write")
-            mem.seek(address)
-            if mem.read(len(replacement)) != replacement:
+            if _read_at(mem, address, len(replacement)) != replacement:
                 raise OSError("DeviceID write verification failed")
         return True
+
+
+def _read_at(mem, address, size):
+    mem.seek(address)
+    return mem.read(size)
+
+
+def _find_all(data, pattern, base):
+    # DeviceID patterns start with a nonzero source byte, which is rare in bluetoothd's mostly-zero data.
+    found = []
+    first = pattern[:1]
+    end = len(data) - len(pattern) + 1
+    position = data.find(first)
+    while position != -1 and position < end:
+        if data.startswith(pattern, position):
+            found.append(base + position)
+        position = data.find(first, position + 1)
+    return found
 
 
 def _scan(pid, modalias, replacement, proc):
@@ -159,7 +173,7 @@ def _scan(pid, modalias, replacement, proc):
                 if len(data) != end - start:
                     raise OSError("Incomplete bluetoothd memory scan")
                 for pattern in found:
-                    found[pattern].extend(start + m.start() for m in re.finditer(re.escape(pattern), data))
+                    found[pattern].extend(_find_all(data, pattern, start))
     except OSError as e:
         log.info("Leaving bluetoothd's DeviceID alone: %r", e)
         return None
