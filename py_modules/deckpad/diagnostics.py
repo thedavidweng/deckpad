@@ -17,6 +17,7 @@ log = logging.getLogger("deckpad.diagnostics")
 
 QUERY_TIMEOUT = bluez.CALL_TIMEOUT
 LOG_LINES = 150
+_MAC_RE = re.compile(r"(?i)(?:[0-9a-f]{2}[:_-]){5}[0-9a-f]{2}")
 
 
 class RecentLog(logging.Handler):
@@ -55,11 +56,12 @@ async def collect(controller_mode, version=None):
     except Exception as e:
         bt = {"running": None, "problem": repr(e)}
 
+    controls = _controls_summary(state)
     summary = [
         ["Controller Mode", state["status"]],
         ["Bluetooth service", {True: "running", False: "not running", None: "unknown"}[bt["running"]]],
         ["Adapter", _adapter_summary(bt)],
-        ["Deck's controls", _controls_summary(state)],
+        ["Deck's controls", controls],
         ["Controller Identity", _identity_summary(root, bt)],
         ["Connection interval", _interval_summary(root, bt)],
         ["Paired devices", str(len(snapshot["hosts"]))],
@@ -74,7 +76,7 @@ async def collect(controller_mode, version=None):
         "Controller Mode: %s" % state["status"],
         "Pairing Mode: %s" % state["pairing"],
         "Connection: %s (advertising: %s)" % (state["connection"], state["advertising"] or "no"),
-        "Deck's controls: %s" % _controls_summary(state),
+        "Deck's controls: %s" % controls,
     ]
     if state["controls_problem"]:
         lines.append("  %s" % state["controls_problem"])
@@ -132,7 +134,7 @@ def _redact_addresses(text, labels):
             labels[address] = "Device %d" % (len(labels) + 1)
         return labels[address]
 
-    return re.sub(r"(?i)(?:[0-9a-f]{2}[:_-]){5}[0-9a-f]{2}", replace, text)
+    return _MAC_RE.sub(replace, text)
 
 
 async def _bluetooth(root):
@@ -151,16 +153,20 @@ async def _bluetooth(root):
             return result
         modalias = result["adapter"].get("Modalias")
         if root:
-            try:
-                result["device_id"] = await asyncio.to_thread(device_id.current, result["pid"], modalias, identity.DEVICE_ID)
-            except Exception as e:
-                log.info("Could not read bluetoothd's DeviceID: %r", e)
             index = bluez.adapter_index(result["adapter_path"])
+            probes = [asyncio.to_thread(device_id.current, result["pid"], modalias, identity.DEVICE_ID)]
             if index is not None:
-                try:
-                    result["interval"] = await asyncio.to_thread(connection_interval.current, index)
-                except Exception as e:
-                    log.info("Could not read the adapter's connection interval: %r", e)
+                probes.append(asyncio.to_thread(connection_interval.current, index))
+            probe_results = await asyncio.gather(*probes, return_exceptions=True)
+            if isinstance(probe_results[0], Exception):
+                log.info("Could not read bluetoothd's DeviceID: %r", probe_results[0])
+            else:
+                result["device_id"] = probe_results[0]
+            if index is not None:
+                if isinstance(probe_results[1], Exception):
+                    log.info("Could not read the adapter's connection interval: %r", probe_results[1])
+                else:
+                    result["interval"] = probe_results[1]
         return result
 
 
