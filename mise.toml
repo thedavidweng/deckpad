@@ -35,7 +35,8 @@ zizmor --no-online-audits .github/workflows
 
 [tasks.conventions]
 run = '''
-for f in CLAUDE.md GEMINI.md .cursorrules .windsurfrules .clinerules CONTEXT.md .mise.toml; do
+python3 -m unittest tests.check_agent_entrypoint
+for f in CONTEXT.md .mise.toml; do
   if [ -e "$f" ]; then echo "forbidden/legacy file: $f"; exit 1; fi
 done
 '''
