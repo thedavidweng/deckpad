@@ -27,9 +27,42 @@ function loadRealModule(name, require) {
   return exports;
 }
 
+function outlineModule(useGamepadPreview = () => null) {
+  const jsx = (type, props) => ({ type, props });
+  const sources = {
+    'react/jsx-runtime': { jsx, jsxs: jsx },
+    '@decky/ui': { IconsModule: { XboxOneControllerFrontOutline: () => null } },
+    './backend': { useGamepadPreview },
+  };
+  const exports = {};
+  const require = name => {
+    assert.ok(Object.hasOwn(sources, name), `unexpected import: ${name}`);
+    return sources[name];
+  };
+  runInNewContext(compileSource('gamepad_outline.tsx'), { console, exports, require });
+  return exports;
+}
+
+function previewReport(buttons = []) {
+  return {
+    buttons,
+    left_stick: [0.25, -0.5],
+    right_stick: [-0.25, 0.5],
+    left_trigger: 0.37,
+    right_trigger: 0.73,
+  };
+}
+
+function triggerFillStyle(tree, index) {
+  const trigger = tree.props.children[1].props.children[index];
+  const triggerTree = trigger.type(trigger.props);
+  return triggerTree.props.children[1].props.children.props.style;
+}
+
 async function screen(store) {
   const effects = [], calls = [];
   const window = { SteamUIStore: store };
+  const LiveGamepadOutline = () => null;
   const sources = {
     react: {
       useState: value => [value, () => {}],
@@ -47,11 +80,11 @@ async function screen(store) {
     },
     './backend': {
       useControllerModeState: () => ({ status: 'on', quit_combo: true, connection: 'idle', hosts: [] }),
-      useGamepadPreview: () => null,
+      useGamepadPreview: () => { throw new Error('preview must stay in the leaf outline'); },
       connectedHostName: () => undefined,
       hostNames: () => new Map(),
     },
-    './gamepad_outline': { GamepadOutline: () => null },
+    './gamepad_outline': { LiveGamepadOutline },
   };
   const realCache = {};
   const exports = {};
@@ -65,7 +98,7 @@ async function screen(store) {
   };
   runInNewContext(compileSource('controller_screen.tsx'), { window, console, exports, require });
   const tree = exports.ControllerScreen();
-  return { window, effects, calls, tree, exports };
+  return { window, effects, calls, tree, exports, LiveGamepadOutline };
 }
 
 test('cleanup uses the switch that disabled menus even if SteamUIStore changes', async () => {
@@ -112,6 +145,49 @@ test('a failed restore remains owned for another restore attempt', async () => {
   assert.throws(() => s.exports.restoreSteamMenus(), /enable failed/);
   s.exports.restoreSteamMenus();
   assert.equal(attempts, 2);
+});
+
+test('the live preview hook is isolated inside the leaf outline', async () => {
+  const s = await screen(undefined);
+  const preview = [s.tree.props.children].flat().find(node => node?.type === s.LiveGamepadOutline);
+  assert.equal(preview?.props.active, true);
+});
+
+test('the leaf outline subscribes with active and passes the preview through', () => {
+  const report = previewReport(['a']);
+  const active = [];
+  const outline = outlineModule(value => { active.push(value); return report; });
+  const tree = outline.LiveGamepadOutline({ active: true });
+  assert.deepEqual(active, [true]);
+  assert.equal(tree.type, outline.GamepadOutline);
+  assert.equal(tree.props.report, report);
+});
+
+test('the outline maps every held button to the same drawing highlight', () => {
+  const cases = [
+    ['a', 'highlightSouth'], ['b', 'highlightEast'], ['x', 'highlightWest'], ['y', 'highlightNorth'],
+    ['lb', 'highlightLeftBumper'], ['rb', 'highlightRightBumper'], ['view', 'highlightSelect'],
+    ['menu', 'highlightStart'], ['guide', 'highlightGuide'], ['share', 'highlightCapture'],
+    ['l3', 'highlightLeftStick'], ['r3', 'highlightRightStick'], ['dpad_up', 'highlightDPadUp'],
+    ['dpad_down', 'highlightDPadDown'], ['dpad_left', 'highlightDPadLeft'], ['dpad_right', 'highlightDPadRight'],
+  ];
+  const outline = outlineModule();
+  const heldProps = outline.GamepadOutline({ report: previewReport(cases.map(([button]) => button)) }).props.children[0].props;
+  const emptyProps = outline.GamepadOutline({ report: previewReport() }).props.children[0].props;
+  for (const [, highlight] of cases) {
+    assert.equal(heldProps[highlight], true, highlight);
+    assert.equal(emptyProps[highlight], false, highlight);
+  }
+});
+
+test('trigger fill styles are reused at the same percentage', () => {
+  const outline = outlineModule();
+  const report = previewReport();
+  const first = triggerFillStyle(outline.GamepadOutline({ report }), 0);
+  const second = triggerFillStyle(outline.GamepadOutline({ report }), 0);
+  assert.equal(first, second);
+  assert.equal(first.width, '37%');
+  assert.equal(triggerFillStyle(outline.GamepadOutline({ report }), 1).width, '73%');
 });
 
 test('capturing consumes game controls and leaves Steam menu button events alone', async () => {

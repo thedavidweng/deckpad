@@ -1,5 +1,4 @@
 import {
-  ButtonItem,
   PanelSection,
   PanelSectionRow,
   ToggleField,
@@ -22,7 +21,7 @@ import {
   restoreSteamMenus,
   useControllerScreenOpen,
 } from "./controller_screen";
-import { ConnectionRows, PairedHostRows, PairingRows, Request, StatusRow } from "./qam_sections";
+import { ActionRow, ConnectionRows, PairedHostRows, PairingRows, Request, StatusRow } from "./qam_sections";
 import { BACKEND_CONNECTING, NOT_RESPONDING, STATUS_DESCRIPTIONS } from "./status_copy";
 
 function Content() {
@@ -63,13 +62,7 @@ function Content() {
             onChange={(enabled) => request(() => setControllerMode(enabled))}
           />
         </PanelSectionRow>
-        {screenOpen && (
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={closeControllerScreen}>
-              Close Controller Screen
-            </ButtonItem>
-          </PanelSectionRow>
-        )}
+        {screenOpen && <ActionRow label="Close Controller Screen" onClick={closeControllerScreen} />}
         {state.status === "on" && (
           <ConnectionRows state={state} names={names} screenOpen={screenOpen} request={request} />
         )}

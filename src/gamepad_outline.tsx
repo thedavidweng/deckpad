@@ -1,6 +1,6 @@
 import { IconsModule } from "@decky/ui";
 import { FC } from "react";
-import { GamepadPreview } from "./backend";
+import { GamepadPreview, useGamepadPreview } from "./backend";
 
 // The "gamepad" icon from Font Awesome Free 5 (CC BY 4.0, https://fontawesome.com/license/free).
 export function GamepadIcon({ size = "1em" }: { size?: number | string }) {
@@ -22,8 +22,24 @@ const WIDTH = 360;
 // The drawing's viewBox is 999 x 701.
 const HEIGHT = Math.round((WIDTH * 701) / 999);
 
-// Shared empty set so a report with no held buttons does not allocate one per frame.
-const EMPTY_HELD = new Set<string>();
+const BUTTON_MASKS: Record<string, number> = {
+  a: 1 << 0,
+  b: 1 << 1,
+  x: 1 << 2,
+  y: 1 << 3,
+  lb: 1 << 4,
+  rb: 1 << 5,
+  view: 1 << 6,
+  menu: 1 << 7,
+  guide: 1 << 8,
+  share: 1 << 9,
+  l3: 1 << 10,
+  r3: 1 << 11,
+  dpad_up: 1 << 12,
+  dpad_down: 1 << 13,
+  dpad_left: 1 << 14,
+  dpad_right: 1 << 15,
+};
 
 const PREVIEW_STYLE = { display: "flex", flexDirection: "column", alignItems: "center", gap: "8px" } as const;
 const XBOX_STYLE = { color: "#dcdedf" } as const;
@@ -35,15 +51,28 @@ const TRIGGER_TRACK_STYLE = {
   borderRadius: "4px",
   background: "rgba(255,255,255,0.15)",
 } as const;
-const TRIGGER_FILL_STYLE = {
+// Precomputed once so 30 Hz trigger updates do not allocate a style object per frame.
+const TRIGGER_FILL_STYLES = Array.from({ length: 101 }, (_, percent) => ({
   height: "100%",
   borderRadius: "4px",
   background: "#1a9fff",
-} as const;
+  width: `${percent}%`,
+}));
+
+export function LiveGamepadOutline({ active }: { active: boolean }) {
+  const report = useGamepadPreview(active);
+  return <GamepadOutline report={report} />;
+}
 
 export function GamepadOutline({ report }: { report: GamepadPreview | null }) {
   if (!XboxOutline) return <GamepadIcon size={72} />;
-  const held = report?.buttons.length ? new Set(report.buttons) : EMPTY_HELD;
+  let held = 0;
+  if (report) {
+    const buttons = report.buttons;
+    for (let i = 0; i < buttons.length; i += 1) {
+      held |= BUTTON_MASKS[buttons[i]] ?? 0;
+    }
+  }
   const lt = report?.left_trigger ?? 0;
   const rt = report?.right_trigger ?? 0;
   return (
@@ -52,25 +81,25 @@ export function GamepadOutline({ report }: { report: GamepadPreview | null }) {
         width={WIDTH}
         height={HEIGHT}
         style={XBOX_STYLE}
-        highlightSouth={held.has("a")}
-        highlightEast={held.has("b")}
-        highlightWest={held.has("x")}
-        highlightNorth={held.has("y")}
-        highlightLeftBumper={held.has("lb")}
-        highlightRightBumper={held.has("rb")}
+        highlightSouth={!!(held & BUTTON_MASKS.a)}
+        highlightEast={!!(held & BUTTON_MASKS.b)}
+        highlightWest={!!(held & BUTTON_MASKS.x)}
+        highlightNorth={!!(held & BUTTON_MASKS.y)}
+        highlightLeftBumper={!!(held & BUTTON_MASKS.lb)}
+        highlightRightBumper={!!(held & BUTTON_MASKS.rb)}
         highlightLeftTrigger={lt > TRIGGER_LIT}
         highlightRightTrigger={rt > TRIGGER_LIT}
-        highlightSelect={held.has("view")}
-        highlightStart={held.has("menu")}
-        highlightGuide={held.has("guide")}
+        highlightSelect={!!(held & BUTTON_MASKS.view)}
+        highlightStart={!!(held & BUTTON_MASKS.menu)}
+        highlightGuide={!!(held & BUTTON_MASKS.guide)}
         hasCaptureButton
-        highlightCapture={held.has("share")}
-        highlightLeftStick={held.has("l3")}
-        highlightRightStick={held.has("r3")}
-        highlightDPadUp={held.has("dpad_up")}
-        highlightDPadDown={held.has("dpad_down")}
-        highlightDPadLeft={held.has("dpad_left")}
-        highlightDPadRight={held.has("dpad_right")}
+        highlightCapture={!!(held & BUTTON_MASKS.share)}
+        highlightLeftStick={!!(held & BUTTON_MASKS.l3)}
+        highlightRightStick={!!(held & BUTTON_MASKS.r3)}
+        highlightDPadUp={!!(held & BUTTON_MASKS.dpad_up)}
+        highlightDPadDown={!!(held & BUTTON_MASKS.dpad_down)}
+        highlightDPadLeft={!!(held & BUTTON_MASKS.dpad_left)}
+        highlightDPadRight={!!(held & BUTTON_MASKS.dpad_right)}
         leftJoystickX={report?.left_stick[0] ?? 0}
         leftJoystickY={report?.left_stick[1] ?? 0}
         rightJoystickX={report?.right_stick[0] ?? 0}
@@ -86,13 +115,12 @@ export function GamepadOutline({ report }: { report: GamepadPreview | null }) {
 
 // The drawing only lights a trigger on or off; the bar shows how far it is pulled.
 function TriggerBar({ label, value }: { label: string; value: number }) {
+  const percent = Math.min(100, Math.max(0, Math.round(value * 100)));
   return (
     <div style={TRIGGER_ROW_STYLE}>
       <span>{label}</span>
       <div style={TRIGGER_TRACK_STYLE}>
-        <div
-          style={{ ...TRIGGER_FILL_STYLE, width: `${Math.round(value * 100)}%` }}
-        />
+        <div style={TRIGGER_FILL_STYLES[percent]} />
       </div>
     </div>
   );

@@ -1,7 +1,7 @@
 import { Focusable, GamepadButton, GamepadEvent, Navigation } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
-import { ControllerModeState, connectedHostName, hostNames, useControllerModeState, useGamepadPreview } from "./backend";
-import { GamepadOutline } from "./gamepad_outline";
+import { ControllerModeState, connectedHostName, hostNames, useControllerModeState } from "./backend";
+import { LiveGamepadOutline } from "./gamepad_outline";
 import {
   BACKEND_CONNECTING,
   CONNECTED_DETAIL,
@@ -137,7 +137,6 @@ export function ControllerScreen() {
   // Only while controller mode is on; otherwise B goes back as usual.
   const capturing = state?.status === "on" || state?.status === "recovering";
   const [title, detail] = headline(state);
-  const report = useGamepadPreview(capturing);
   const wantSteamMenusOff = capturing && state?.quit_combo === true;
   const [menusOff, setMenusOff] = useState(false);
 
@@ -189,7 +188,7 @@ export function ControllerScreen() {
     >
       <div style={TITLE_STYLE}>{title}</div>
       <div style={DETAIL_STYLE}>{detail}</div>
-      <GamepadOutline report={report} />
+      <LiveGamepadOutline active={capturing} />
       {capturing && (
         <div style={HINT_STYLE}>
           {menusOff
