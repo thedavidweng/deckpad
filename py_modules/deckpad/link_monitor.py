@@ -35,6 +35,18 @@ _ROLE_PERIPHERAL = 0x01
 _SOL_HCI = 0
 _HCI_FILTER = 2
 
+# Subevent parameter lengths, excluding the subevent byte but including all following parameters.
+_LE_SUBEVENT_LENGTHS = {
+    _LE_CONNECTION_COMPLETE: 18,
+    _LE_ENHANCED_CONNECTION_COMPLETE: 30,
+    _LE_ENHANCED_CONNECTION_COMPLETE_V2: 33,
+    _LE_CONNECTION_UPDATE_COMPLETE: 9,
+}
+_DISCONNECT_FMT = struct.Struct("<BH")
+_LE_CONN_FMT = struct.Struct("<BHB")
+_LE_UPDATE_FMT = struct.Struct("<BHH")
+_U16_FMT = struct.Struct("<H")
+
 
 def open_hci_event_socket(index):
     sock = open_hci_socket(index, HCI_CHANNEL_RAW)
@@ -57,6 +69,7 @@ class LinkMonitor:
         self._loop = None
         # Connection handle -> interval in seconds, for links where the Deck is the peripheral.
         self._links = {}
+        self._report_interval = FALLBACK_REPORT_INTERVAL
 
     def start(self):
         if self._sock is not None:
@@ -82,16 +95,16 @@ class LinkMonitor:
                 self._loop = None
             self._sock.close()
             self._sock = None
-        self._links.clear()
+        if self._links:
+            self._links.clear()
+            self._refresh_interval()
 
     def intervals(self):
         return sorted(self._links.values())
 
     def report_interval(self):
         """Seconds between reports that the slowest host link can carry."""
-        if not self._links:
-            return FALLBACK_REPORT_INTERVAL
-        return max(self._links.values()) * MARGIN
+        return self._report_interval
 
     def _readable(self):
         while True:
@@ -109,46 +122,57 @@ class LinkMonitor:
             self._handle(packet)
 
     def _handle(self, packet):
-        if len(packet) < 3 or packet[0] != _HCI_EVENT_PKT or packet[2] != len(packet) - 3:
+        if len(packet) < 3:
             return
-        event, params = packet[1], packet[3:]
+        event = packet[1]
         if event == _EVT_DISCONNECT_COMPLETE:
-            if len(params) != 4:
+            if len(packet) != 7 or packet[0] != _HCI_EVENT_PKT or packet[2] != 4:
                 return
-            status, handle = struct.unpack_from("<BH", params)
+            status, handle = _DISCONNECT_FMT.unpack_from(packet, 3)
             if status == 0 and handle <= 0x0EFF:
                 self._forget(handle)
-        elif event == _EVT_LE_META and params:
-            self._handle_le(params[0], params[1:])
+        elif event == _EVT_LE_META:
+            if len(packet) < 4:
+                return
+            subevent = packet[3]
+            if subevent not in _LE_SUBEVENT_LENGTHS:
+                return
+            if packet[0] != _HCI_EVENT_PKT or packet[2] != len(packet) - 3:
+                return
+            self._handle_le(subevent, packet)
 
-    def _handle_le(self, subevent, params):
-        length = {
-            _LE_CONNECTION_COMPLETE: 18,
-            _LE_ENHANCED_CONNECTION_COMPLETE: 30,
-            _LE_ENHANCED_CONNECTION_COMPLETE_V2: 33,
-            _LE_CONNECTION_UPDATE_COMPLETE: 9,
-        }.get(subevent)
-        if len(params) != length:
+    def _handle_le(self, subevent, packet):
+        length = _LE_SUBEVENT_LENGTHS.get(subevent)
+        if length is None or len(packet) != length + 4:
             return
         if subevent in (_LE_ENHANCED_CONNECTION_COMPLETE, _LE_ENHANCED_CONNECTION_COMPLETE_V2):
-            status, handle, role = struct.unpack_from("<BHB", params)
-            (interval,) = struct.unpack_from("<H", params, 23)
+            status, handle, role = _LE_CONN_FMT.unpack_from(packet, 4)
+            (interval,) = _U16_FMT.unpack_from(packet, 27)
             self._connected(status, handle, role, interval)
         elif subevent == _LE_CONNECTION_COMPLETE:
-            status, handle, role = struct.unpack_from("<BHB", params)
-            (interval,) = struct.unpack_from("<H", params, 11)
+            status, handle, role = _LE_CONN_FMT.unpack_from(packet, 4)
+            (interval,) = _U16_FMT.unpack_from(packet, 15)
             self._connected(status, handle, role, interval)
         elif subevent == _LE_CONNECTION_UPDATE_COMPLETE:
-            status, handle, interval = struct.unpack_from("<BHH", params)
+            status, handle, interval = _LE_UPDATE_FMT.unpack_from(packet, 4)
             if status == 0 and handle in self._links and 6 <= interval <= 3200:
                 self._links[handle] = interval * _UNIT
+                self._refresh_interval()
                 log.info("Host link %d now at a %.2f ms connection interval", handle, self._links[handle] * 1000)
 
     def _connected(self, status, handle, role, interval):
         if status != 0 or role != _ROLE_PERIPHERAL or handle > 0x0EFF or not 6 <= interval <= 3200:
             return
         self._links[handle] = interval * _UNIT
+        self._refresh_interval()
         log.info("Host link %d connected at a %.2f ms connection interval", handle, self._links[handle] * 1000)
 
     def _forget(self, handle):
-        self._links.pop(handle, None)
+        if self._links.pop(handle, None) is not None:
+            self._refresh_interval()
+
+    def _refresh_interval(self):
+        if self._links:
+            self._report_interval = max(self._links.values()) * MARGIN
+        else:
+            self._report_interval = FALLBACK_REPORT_INTERVAL

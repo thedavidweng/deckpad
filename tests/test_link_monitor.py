@@ -42,6 +42,13 @@ def le_advertising_report():
     return bytes([0x04, 0x3E, len(params)]) + params
 
 
+class NoSlices(bytes):
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            raise AssertionError("event parameter bytes were copied")
+        return super().__getitem__(index)
+
+
 class LinkCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.controller, ours = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -114,6 +121,22 @@ class PacingToTheConnectedHost(LinkCase):
         )
 
         self.assertGreater(self.monitor.report_interval(), 0.04875)
+
+    async def test_the_report_pace_is_reused_between_reports(self):
+        await self.events(le_enhanced_connection_complete(24, PERIPHERAL, 0x27))
+
+        first = self.monitor.report_interval()
+
+        self.assertIs(self.monitor.report_interval(), first)
+
+    async def test_event_fields_are_read_without_copying_parameters(self):
+        self.monitor._handle(NoSlices(le_advertising_report()))
+        self.assertEqual(self.monitor.report_interval(), FALLBACK_REPORT_INTERVAL)
+        self.monitor._handle(NoSlices(le_enhanced_connection_complete(24, PERIPHERAL, 0x27)))
+        self.monitor._handle(NoSlices(le_connection_update_complete(24, 0x0F)))
+        self.assertLess(self.monitor.report_interval(), 0.025)
+        self.monitor._handle(NoSlices(disconnect_complete(24)))
+        self.assertEqual(self.monitor.report_interval(), FALLBACK_REPORT_INTERVAL)
 
 
 class LinksThatAreNotHosts(LinkCase):

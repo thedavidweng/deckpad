@@ -287,6 +287,19 @@ class AfterThePluginWasKilled(unittest.TestCase):
 
 
 class MgmtValidation(unittest.TestCase):
+    def test_mgmt_sockets_close_at_transaction_boundaries(self):
+        kernel = FakeMgmtKernel()
+        opened = []
+
+        def open_socket():
+            sock = kernel.open_socket()
+            opened.append(sock)
+            return sock
+
+        with connection_interval._Mgmt(open_socket):
+            self.assertFalse(opened[0].closed)
+        self.assertTrue(opened[0].closed)
+
     def test_malformed_controller_information_is_rejected(self):
         for data in (bytes(279), bytes(281), bytes(280)):
             kernel = FakeMgmtKernel()

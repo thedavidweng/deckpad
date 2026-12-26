@@ -33,6 +33,12 @@ _LE_MIN_CONN_INTERVAL = 0x0017
 _LE_MAX_CONN_INTERVAL = 0x0018
 _TIMEOUT = 0.5
 
+_MGMT_HEADER_FMT = struct.Struct("<HHH")
+_MGMT_REPLY_FMT = struct.Struct("<HB")
+_TLV_HEADER_FMT = struct.Struct("<HB")
+_U16_FMT = struct.Struct("<H")
+_SET_CONN_INTERVAL_FMT = struct.Struct("<HBHHBH")
+
 
 def open_mgmt_socket():
     return open_hci_socket(HCI_DEV_NONE, HCI_CHANNEL_CONTROL)
@@ -47,37 +53,53 @@ class _Mgmt:
             self._sock.close()
             raise
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self.close()
+
     def close(self):
         self._sock.close()
 
     def command(self, opcode, index, params=b""):
         """Send one MGMT command and return its reply parameters. Raises OSError if the kernel refuses."""
-        command = struct.pack("<HHH", opcode, index, len(params)) + params
+        self._send(opcode, index, params)
+        return self._read_reply(opcode, index)
+
+    def _send(self, opcode, index, params):
+        command = _MGMT_HEADER_FMT.pack(opcode, index, len(params)) + params
         if self._sock.send(command) != len(command):
             raise OSError("Incomplete MGMT command write")
+
+    def _read_event(self, timeout):
+        self._sock.settimeout(timeout)
+        packet = self._sock.recv(65541)
+        if len(packet) < _MGMT_HEADER_FMT.size:
+            raise ValueError("Truncated MGMT header")
+        event, index, length = _MGMT_HEADER_FMT.unpack_from(packet)
+        if length != len(packet) - _MGMT_HEADER_FMT.size:
+            raise ValueError("MGMT payload length mismatch")
+        return event, index, length, packet
+
+    def _read_reply(self, opcode, index):
         deadline = time.monotonic() + _TIMEOUT
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            self._sock.settimeout(remaining)
-            packet = self._sock.recv(65541)
-            if len(packet) < 6:
-                raise ValueError("Truncated MGMT header")
-            event, event_index, length = struct.unpack_from("<HHH", packet)
-            if length != len(packet) - 6:
-                raise ValueError("MGMT payload length mismatch")
+            event, event_index, length, packet = self._read_event(remaining)
             if event not in (_EV_CMD_COMPLETE, _EV_CMD_STATUS) or event_index != index:
                 continue
-            if length < 3 or (event == _EV_CMD_STATUS and length != 3):
+            if length < _MGMT_REPLY_FMT.size or (event == _EV_CMD_STATUS and length != _MGMT_REPLY_FMT.size):
                 raise ValueError("Invalid MGMT command response length")
-            reply_opcode, status = struct.unpack_from("<HB", packet, 6)
+            reply_opcode, status = _MGMT_REPLY_FMT.unpack_from(packet, _MGMT_HEADER_FMT.size)
             if reply_opcode != opcode:
                 continue
             if status != 0:
                 raise OSError("MGMT command 0x%04x failed with status 0x%02x" % (opcode, status))
             if event == _EV_CMD_COMPLETE:
-                return packet[9:]
+                return packet[_MGMT_HEADER_FMT.size + _MGMT_REPLY_FMT.size:]
         raise TimeoutError("MGMT command 0x%04x got no reply" % opcode)
 
     def read_conn_interval(self, index):
@@ -101,7 +123,7 @@ class _Mgmt:
         data = self.command(_READ_INDEX_LIST, HCI_DEV_NONE)
         if len(data) < 2:
             raise ValueError("Truncated MGMT controller index list")
-        count = struct.unpack_from("<H", data)[0]
+        count = _U16_FMT.unpack_from(data)[0]
         if len(data) != 2 + 2 * count:
             raise ValueError("Invalid MGMT controller index list length")
         indices = struct.unpack_from("<%dH" % count, data, 2)
@@ -114,7 +136,9 @@ class _Mgmt:
 
     def set_conn_interval(self, index, interval):
         # The kernel checks nothing about the pair, so the order of the two values does not matter.
-        params = struct.pack("<HBHHBH", _LE_MIN_CONN_INTERVAL, 2, interval[0], _LE_MAX_CONN_INTERVAL, 2, interval[1])
+        params = _SET_CONN_INTERVAL_FMT.pack(
+            _LE_MIN_CONN_INTERVAL, 2, interval[0], _LE_MAX_CONN_INTERVAL, 2, interval[1]
+        )
         if self.command(_SET_DEF_SYSTEM_CONFIG, index, params):
             raise ValueError("Unexpected MGMT set response parameters")
 
@@ -124,10 +148,10 @@ def _parse_tlvs(data):
     offset = 0
     seen = set()
     while offset < len(data):
-        if offset + 3 > len(data):
+        if offset + _TLV_HEADER_FMT.size > len(data):
             raise ValueError("Truncated MGMT TLV header")
-        kind, length = struct.unpack_from("<HB", data, offset)
-        if offset + 3 + length > len(data):
+        kind, length = _TLV_HEADER_FMT.unpack_from(data, offset)
+        if offset + _TLV_HEADER_FMT.size + length > len(data):
             raise ValueError("Truncated MGMT TLV value")
         if kind in seen:
             raise ValueError("Duplicate MGMT TLV")
@@ -135,8 +159,8 @@ def _parse_tlvs(data):
         if kind in (_LE_MIN_CONN_INTERVAL, _LE_MAX_CONN_INTERVAL) and length != 2:
             raise ValueError("Invalid connection interval TLV length")
         if length == 2:
-            (values[kind],) = struct.unpack_from("<H", data, offset + 3)
-        offset += 3 + length
+            (values[kind],) = _U16_FMT.unpack_from(data, offset + _TLV_HEADER_FMT.size)
+        offset += _TLV_HEADER_FMT.size + length
     return values
 
 
@@ -179,22 +203,21 @@ def request(index, state_path, open_socket=open_mgmt_socket):
     except Exception as e:
         log.info("Cannot change the connection interval: %r", e)
         return None
-    try:
-        address = mgmt.read_address(index)
-        previous = mgmt.read_conn_interval(index)
-        if previous != REQUESTED:
-            _remember(state_path, address, previous)
-            if mgmt.read_address(index) != address:
-                raise OSError("Bluetooth adapter changed before interval request")
-            mgmt.set_conn_interval(index, REQUESTED)
-            if mgmt.read_conn_interval(index) != REQUESTED or mgmt.read_address(index) != address:
-                raise OSError("Connection interval request verification failed")
-    except Exception as e:
-        log.warning("Could not request a shorter connection interval: %r", e)
-        restore_leftover(state_path, open_socket)
-        return None
-    finally:
-        mgmt.close()
+    with mgmt:
+        try:
+            address = mgmt.read_address(index)
+            previous = mgmt.read_conn_interval(index)
+            if previous != REQUESTED:
+                _remember(state_path, address, previous)
+                if mgmt.read_address(index) != address:
+                    raise OSError("Bluetooth adapter changed before interval request")
+                mgmt.set_conn_interval(index, REQUESTED)
+                if mgmt.read_conn_interval(index) != REQUESTED or mgmt.read_address(index) != address:
+                    raise OSError("Connection interval request verification failed")
+        except Exception as e:
+            log.warning("Could not request a shorter connection interval: %r", e)
+            restore_leftover(state_path, open_socket)
+            return None
     log.info("Hosts are asked for a %.2f-%.2f ms connection interval", REQUESTED[0] * 1.25, REQUESTED[1] * 1.25)
     return IntervalRequest(state_path if previous != REQUESTED else None, open_socket)
 
@@ -229,11 +252,8 @@ class ShorterInterval:
 
 def current(index, open_socket=open_mgmt_socket):
     """The adapter's default LE connection interval range (min, max) in 1.25 ms units. Needs root."""
-    mgmt = _Mgmt(open_socket)
-    try:
+    with _Mgmt(open_socket) as mgmt:
         return mgmt.read_conn_interval(index)
-    finally:
-        mgmt.close()
 
 
 def restore_leftover(state_path, open_socket=open_mgmt_socket):
@@ -259,8 +279,7 @@ def restore_leftover(state_path, open_socket=open_mgmt_socket):
 
 
 def _restore(open_socket, address, interval):
-    mgmt = _Mgmt(open_socket)
-    try:
+    with _Mgmt(open_socket) as mgmt:
         index = mgmt.find_adapter(address)
         current = mgmt.read_conn_interval(index)
         if mgmt.read_address(index) != address:
@@ -272,8 +291,6 @@ def _restore(open_socket, address, interval):
         mgmt.set_conn_interval(index, interval)
         if mgmt.read_conn_interval(index) != interval or mgmt.read_address(index) != address:
             raise OSError("Connection interval restore verification failed")
-    finally:
-        mgmt.close()
 
 
 def _remember(state_path, address, previous):
