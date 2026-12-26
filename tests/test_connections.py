@@ -6,6 +6,8 @@ import asyncio
 import unittest
 from unittest.mock import patch
 
+from deckpad import bluez, connections
+from deckpad.hosts import Host, PairedHosts
 from tests.support.fake_bluez import HOST_ADDRESS, HOST_NAME
 from tests.support.plugin_case import PluginTestCase
 from tests.support.wait import eventually, settled, when
@@ -310,6 +312,98 @@ class ForgettingAPairedHost(ConnectionsCase):
 
         self.assertIn(headphones.path, self.bluez.devices)
         self.assertNotIn("RemoveDevice", [c[0] for c in self.bluez.calls])
+
+
+class ConnectionSnapshots(unittest.TestCase):
+    def test_a_snapshot_uses_the_address_index_once_per_host(self):
+        hosts = PairedHosts()
+        first = Host(HOST_ADDRESS, HOST_NAME)
+        second = Host("AA:BB:CC:DD:EE:01", "test-host-2")
+        hosts.add(first)
+        hosts.add(second)
+
+        class Peripheral:
+            advertising = False
+
+            def __init__(self):
+                self.lookups = []
+
+            def device_by_address(self, address):
+                self.lookups.append(address)
+                return {
+                    "path": "/org/bluez/hci0/dev_" + address.replace(":", "_"),
+                    "Address": address,
+                    "Connected": address == first.address,
+                }
+
+        peripheral = Peripheral()
+        state = connections.Connections(hosts, None, lambda: None)
+        state._peripheral = peripheral
+
+        snapshot = state.snapshot()
+
+        self.assertEqual(snapshot["connection"], "connected")
+        self.assertEqual(peripheral.lookups, [first.address, second.address])
+        self.assertEqual([h["connected"] for h in snapshot["hosts"]], [True, False])
+
+
+class OfflineUninstall(unittest.IsolatedAsyncioTestCase):
+    async def test_forgetting_all_hosts_reads_one_snapshot_and_removes_in_parallel(self):
+        first = Host(HOST_ADDRESS, HOST_NAME)
+        second = Host("AA:BB:CC:DD:EE:01", "test-host-2")
+        hosts = PairedHosts()
+        hosts.add(first)
+        hosts.add(second)
+        state = connections.Connections(hosts, None, lambda: None)
+        objects = {
+            "/org/bluez/hci0": {
+                bluez.ADAPTER: {"Powered": True},
+                bluez.GATT_MANAGER: {},
+            },
+            "/org/bluez/hci0/dev_" + first.address.replace(":", "_"): {
+                bluez.DEVICE: {"Address": first.address},
+            },
+            "/org/bluez/hci0/dev_" + second.address.replace(":", "_"): {
+                bluez.DEVICE: {"Address": second.address},
+            },
+        }
+        snapshot_calls = 0
+
+        async def snapshot(_bus):
+            nonlocal snapshot_calls
+            snapshot_calls += 1
+            return objects
+
+        class TemporaryBus:
+            async def __aenter__(self):
+                return object()
+
+            async def __aexit__(self, *_args):
+                return False
+
+        both_entered = asyncio.Event()
+        release = asyncio.Event()
+        entered = []
+
+        async def remove_device(_bus, _adapter_path, path):
+            entered.append(path)
+            if len(entered) == 2:
+                both_entered.set()
+            await release.wait()
+
+        with patch.object(bluez, "temporary_connection", return_value=TemporaryBus()), \
+                patch.object(bluez, "adapter_objects", side_effect=snapshot), \
+                patch.object(bluez, "remove_device", side_effect=remove_device):
+            task = asyncio.create_task(state.forget_all_offline())
+            try:
+                await asyncio.wait_for(both_entered.wait(), 0.1)
+            finally:
+                release.set()
+                await asyncio.gather(task, return_exceptions=True)
+
+        self.assertEqual(snapshot_calls, 1)
+        self.assertEqual(len(entered), 2)
+        self.assertFalse(task.exception())
 
 
 class WithSeveralPairedHosts(ConnectionsCase):

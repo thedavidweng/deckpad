@@ -51,11 +51,14 @@ class Connections:
         return self._error
 
     def snapshot(self):
-        return {"hosts": self._hosts(), "connection": self.status}
+        hosts = self._hosts()
+        return {"hosts": hosts, "connection": self._status(hosts)}
 
     @property
     def status(self):
-        hosts = self._hosts()
+        return self._status(self._hosts())
+
+    def _status(self, hosts):
         if any(h["connected"] for h in hosts):
             return CONNECTED
         if hosts and self._peripheral is not None and self._peripheral.advertising:
@@ -66,11 +69,11 @@ class Connections:
 
     def _hosts(self):
         """Connected host first."""
-        devices = self._devices_by_address()
-        hosts = [
-            dict(host.to_dict(), connected=bool(devices.get(host.address, {}).get("Connected")))
-            for host in self._paired_hosts.all()
-        ]
+        peripheral = self._peripheral
+        hosts = []
+        for host in self._paired_hosts.all():
+            device = peripheral.device_by_address(host.address) if peripheral is not None else None
+            hosts.append(dict(host.to_dict(), connected=bool(device and device.get("Connected"))))
         hosts.sort(key=lambda h: (not h["connected"], (h["name"] or "").lower(), h["address"]))
         return hosts
 
@@ -97,10 +100,12 @@ class Connections:
 
     async def disconnect(self, address):
         """Drop the link, keep the pairing, and pause reconnecting."""
-        device = self._devices_by_address().get(address)
-        if self._peripheral is None or address not in self._paired_hosts or not device or not device.get("Connected"):
-            return
         peripheral = self._peripheral
+        if peripheral is None or address not in self._paired_hosts:
+            return
+        device = peripheral.device_by_address(address)
+        if not device or not device.get("Connected"):
+            return
         paused = self._paused
         self._paused = True
         log.info("Disconnecting %s", address)
@@ -116,7 +121,7 @@ class Connections:
     async def forget(self, address):
         if self._peripheral is None or address not in self._paired_hosts:
             return
-        device = self._devices_by_address().get(address)
+        device = self._peripheral.device_by_address(address)
         log.info("Forgetting %s", address)
         if device is not None:
             await self._peripheral.remove_device(device["path"])
@@ -129,22 +134,37 @@ class Connections:
             return
         log.info("Forgetting %s", address)
         async with bluez.temporary_connection() as bus:
-            adapter_path, _adapter = await bluez.find_adapter(bus)
-            await _remove_pairing(bus, adapter_path, address)
+            objects = await bluez.adapter_objects(bus)
+            adapter_path, _adapter = bluez.extract_adapter(objects)
+            paths = [path for path, _props in _devices_in_objects(objects, address)]
+            for path in paths:
+                await bluez.remove_device(bus, adapter_path, path)
         self._paired_hosts.remove(address)
 
     async def forget_all_offline(self):
         """For uninstall. The caller deletes the record; this worker never writes shared files."""
-        if not self._paired_hosts.all():
+        hosts = self._paired_hosts.all()
+        if not hosts:
             return
         async with bluez.temporary_connection() as bus:
-            adapter_path, _adapter = await bluez.find_adapter(bus)
-            for host in self._paired_hosts.all():
-                log.info("Forgetting %s", host.address)
-                try:
-                    await _remove_pairing(bus, adapter_path, host.address)
-                except bluez.BluezError as e:
-                    log.warning("Could not remove the pairing with %s: %s", host.address, e)
+            objects = await bluez.adapter_objects(bus)
+            adapter_path, _adapter = bluez.extract_adapter(objects)
+            paths_by_address = _device_paths_by_address(objects)
+            results = await asyncio.gather(
+                *(
+                    _remove_host_pairing(
+                        bus,
+                        adapter_path,
+                        host.address,
+                        paths_by_address.get(host.address, []),
+                    )
+                    for host in hosts
+                ),
+                return_exceptions=True,
+            )
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
 
     async def drop_stale_links(self):
         """Disconnect paired hosts left connected by a killed previous backend.
@@ -155,11 +175,16 @@ class Connections:
         if not self._paired_hosts.all():
             return
         async with bluez.temporary_connection() as bus:
+            disconnects = []
             for path, interfaces in (await bluez.managed_objects(bus)).items():
                 device = bluez.device_properties(interfaces.get(bluez.DEVICE, {}))
                 if device.get("Connected") and device.get("Address") in self._paired_hosts:
                     log.info("Disconnecting %s, left connected by a previous run", device["Address"])
-                    await bluez.disconnect_device(bus, path)
+                    disconnects.append(bluez.disconnect_device(bus, path))
+            results = await asyncio.gather(*disconnects, return_exceptions=True)
+            for result in results:
+                if isinstance(result, BaseException):
+                    raise result
 
     def device_removed(self, path, device):
         if device.get("Address") in self._paired_hosts:
@@ -191,12 +216,15 @@ class Connections:
         self._peripheral = peripheral
         self._paused = False
         self._error = None
-        known = {d.get("Address") for d in peripheral.devices()}
+        devices = []
         for host in self._paired_hosts.all():
-            if host.address not in known:
+            device = peripheral.device_by_address(host.address)
+            if device is None:
                 log.info("%s was unpaired outside DeckPad; forgetting it", host.address)
                 self._paired_hosts.remove(host.address)
-        for device in peripheral.devices():
+            else:
+                devices.append(device)
+        for device in devices:
             self._refresh_name(device)
 
     def detach(self):
@@ -233,25 +261,37 @@ class Connections:
         await self._on_change()
 
     def _connected_hosts(self):
-        return [d for d in self._devices_by_address().values() if d.get("Connected") and d.get("Address") in self._paired_hosts]
+        peripheral = self._peripheral
+        if peripheral is None:
+            return []
+        connected = []
+        for host in self._paired_hosts.all():
+            device = peripheral.device_by_address(host.address)
+            if device and device.get("Connected"):
+                connected.append(device)
+        return sorted(connected, key=lambda d: d["path"])
 
     def _refresh_name(self, device):
         """Hosts are often recorded before bluetoothd learns their name."""
         return self._paired_hosts.rename(device.get("Address"), display_name(device))
-
-    def _devices_by_address(self):
-        if self._peripheral is None:
-            return {}
-        return {d.get("Address"): d for d in self._peripheral.devices()}
 
 
 def _connected_and_paired(device):
     return bool(device.get("Connected") and device.get("Paired"))
 
 
-async def _devices(bus, address):
+def _device_paths_by_address(objects):
+    paths = {}
+    for path, interfaces in objects.items():
+        if bluez.DEVICE in interfaces:
+            props = bluez.device_properties(interfaces[bluez.DEVICE])
+            paths.setdefault(props.get("Address"), []).append(path)
+    return paths
+
+
+def _devices_in_objects(objects, address):
     found = []
-    for path, interfaces in (await bluez.managed_objects(bus)).items():
+    for path, interfaces in objects.items():
         if bluez.DEVICE in interfaces:
             props = bluez.device_properties(interfaces[bluez.DEVICE])
             if props.get("Address") == address:
@@ -259,9 +299,19 @@ async def _devices(bus, address):
     return found
 
 
-async def _remove_pairing(bus, adapter_path, address):
-    for path, _props in await _devices(bus, address):
-        await bluez.remove_device(bus, adapter_path, path)
+async def _remove_host_pairing(bus, adapter_path, address, paths):
+    log.info("Forgetting %s", address)
+    results = await asyncio.gather(
+        *(bluez.remove_device(bus, adapter_path, path) for path in paths), return_exceptions=True
+    )
+    failure = None
+    for result in results:
+        if isinstance(result, bluez.BluezError):
+            failure = failure or result
+        elif isinstance(result, BaseException):
+            raise result
+    if failure is not None:
+        log.warning("Could not remove the pairing with %s: %s", address, failure)
 
 
 async def _unpaired(address):
@@ -270,5 +320,6 @@ async def _unpaired(address):
     Steam scans all the time, so a removed device can already be back as an unpaired object.
     """
     async with bluez.temporary_connection() as bus:
-        await bluez.find_adapter(bus)
-        return not any(props.get("Paired") for _path, props in await _devices(bus, address))
+        objects = await bluez.adapter_objects(bus)
+        bluez.extract_adapter(objects)
+        return not any(props.get("Paired") for _path, props in _devices_in_objects(objects, address))

@@ -26,6 +26,8 @@ class ConnectedDeviceCache(unittest.TestCase):
 
         self.assertEqual(session._connected_devices, {path})
         self.assertEqual(session._connected_hosts(), [path])
+        self.assertEqual(session.device_by_address("02:00:00:00:00:10")["path"], path)
+        self.assertIsNone(session.device_by_address("02:00:00:00:00:99"))
 
         session._update_device(path, {"Connected": False})
         self.assertEqual(session._connected_devices, set())
@@ -42,7 +44,51 @@ class ConnectedDeviceCache(unittest.TestCase):
         ))
         self.assertEqual(session._connected_devices, set())
         self.assertNotIn(path, session._devices)
+        self.assertIsNone(session.device_by_address("02:00:00:00:00:10"))
         self.assertEqual(len(target_changes), 3)
+
+    def test_the_address_index_tracks_an_address_change(self):
+        session = peripheral.Peripheral()
+        path = "/org/bluez/hci0/dev_02_00_00_00_00_10"
+        session._load_devices({
+            path: {bluez.DEVICE: {"Address": "02:00:00:00:00:10", "Connected": False}},
+        })
+
+        session._update_device(path, {"Address": "02:00:00:00:00:11"})
+
+        self.assertIsNone(session.device_by_address("02:00:00:00:00:10"))
+        self.assertEqual(session.device_by_address("02:00:00:00:00:11")["path"], path)
+
+    def test_the_address_index_prefers_the_session_adapter_and_falls_back(self):
+        session = peripheral.Peripheral()
+        session._adapter_path = "/org/bluez/hci0"
+        address = "02:00:00:00:00:10"
+        adapter_path = "/org/bluez/hci0/dev_02_00_00_00_00_10"
+        usb_path = "/org/bluez/hci1/dev_02_00_00_00_00_10"
+        session._load_devices({
+            usb_path: {bluez.DEVICE: {"Address": address, "Connected": False}},
+            adapter_path: {bluez.DEVICE: {"Address": address, "Connected": False}},
+        })
+
+        self.assertEqual(session.device_by_address(address)["path"], adapter_path)
+        session._update_device(usb_path, {"Alias": "usb-copy"})
+        self.assertEqual(session.device_by_address(address)["path"], adapter_path)
+
+        session._on_message(SimpleNamespace(
+            message_type=MessageType.SIGNAL,
+            member="InterfacesRemoved",
+            path="/org/bluez",
+            body=(adapter_path, [bluez.DEVICE]),
+        ))
+        self.assertEqual(session.device_by_address(address)["path"], usb_path)
+
+        session._on_message(SimpleNamespace(
+            message_type=MessageType.SIGNAL,
+            member="InterfacesRemoved",
+            path="/org/bluez",
+            body=(usb_path, [bluez.DEVICE]),
+        ))
+        self.assertIsNone(session.device_by_address(address))
 
     def test_report_delivery_uses_the_cached_connected_host_state(self):
         class Gamepad:
@@ -70,6 +116,58 @@ class ConnectedDeviceCache(unittest.TestCase):
         self.assertEqual(session._gamepad_input.emissions, 1)
 
 
+class StartupSnapshot(PluginTestCase):
+    async def test_start_subscribes_before_reading_one_state_snapshot(self):
+        events = []
+        watch_devices = bluez.watch_devices
+        managed_objects = bluez.managed_objects
+
+        async def watched(bus):
+            events.append("watch")
+            await watch_devices(bus)
+
+        async def objects(bus):
+            events.append("objects")
+            return await managed_objects(bus)
+
+        session = peripheral.Peripheral()
+        with patch.object(bluez, "watch_devices", watched), patch.object(bluez, "managed_objects", objects):
+            await session.start()
+            self.addCleanup(session.close)
+
+        self.assertEqual(events, ["watch", "objects"])
+
+    async def test_start_replays_a_discovery_dispatched_before_the_snapshot_load(self):
+        session = peripheral.Peripheral()
+        managed_objects = bluez.managed_objects
+        address = "02:00:00:00:00:42"
+        path = "/org/bluez/hci0/dev_02_00_00_00_00_42"
+
+        async def objects(bus):
+            snapshot = await managed_objects(bus)
+            session._on_message(SimpleNamespace(
+                message_type=MessageType.SIGNAL,
+                member="InterfacesAdded",
+                path="/org/bluez",
+                body=(path, {bluez.DEVICE: {"Address": address, "Connected": False}}),
+            ))
+            session._on_message(SimpleNamespace(
+                message_type=MessageType.SIGNAL,
+                member="PropertiesChanged",
+                path=path,
+                body=(bluez.DEVICE, {"Connected": True}, []),
+            ))
+            return snapshot
+
+        with patch.object(bluez, "managed_objects", objects):
+            await session.start()
+            self.addCleanup(session.close)
+
+        device = session.device_by_address(address)
+        self.assertEqual(device["path"], path)
+        self.assertTrue(device["Connected"])
+
+
 class CancelledConnection(unittest.IsolatedAsyncioTestCase):
     async def test_cancelling_a_connect_closes_the_owned_bus(self):
         class PendingBus:
@@ -83,7 +181,7 @@ class CancelledConnection(unittest.IsolatedAsyncioTestCase):
 
         bus = PendingBus()
         session = peripheral.Peripheral()
-        with patch.object(peripheral, "MessageBus", return_value=bus):
+        with patch.object(bluez, "MessageBus", return_value=bus):
             task = asyncio.create_task(session.start())
             await asyncio.sleep(0)
             task.cancel()

@@ -44,6 +44,23 @@ class BluezError(Exception):
         return self.name in _UNAVAILABLE
 
 
+async def connect_system_bus():
+    """A connected system bus for a controller mode session, translated to a user-facing error."""
+    bus = None
+    try:
+        bus = MessageBus(bus_type=BusType.SYSTEM)
+        await asyncio.wait_for(bus.connect(), CALL_TIMEOUT)
+    except asyncio.CancelledError:
+        if bus is not None:
+            bus.disconnect()
+        raise
+    except Exception as e:
+        if bus is not None:
+            bus.disconnect()
+        raise errors.bluetooth_unavailable(repr(e)) from e
+    return bus
+
+
 @contextlib.asynccontextmanager
 async def temporary_connection():
     """A system bus connection for one piece of work while controller mode is off, closed afterwards."""
@@ -82,6 +99,14 @@ async def add_match(bus, rule):
     await _bus_daemon_call(bus, "AddMatch", rule)
 
 
+async def add_matches(bus, rules):
+    """Register independent signal filters in parallel; all are active when this returns."""
+    results = await asyncio.gather(*(add_match(bus, rule) for rule in rules), return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+
+
 def adapter_index(adapter_path):
     """The kernel's index (the N in hciN) for an adapter object path, or None if it has none."""
     name = (adapter_path or "").rsplit("/", 1)[-1]
@@ -90,19 +115,28 @@ def adapter_index(adapter_path):
     return None
 
 
-async def find_adapter(bus):
-    """Return (path, properties) of the first Bluetooth adapter BlueZ knows about."""
-    try:
-        objects = await managed_objects(bus)
-    except BluezError as e:
-        if e.service_unavailable:
-            raise errors.bluetooth_unavailable(str(e)) from e
-        raise errors.start_failed(str(e)) from e
+def extract_adapter(objects):
+    """Return (path, properties) of the first Bluetooth adapter in a GetManagedObjects snapshot."""
     for path in sorted(objects):
         interfaces = objects[path]
         if ADAPTER in interfaces and GATT_MANAGER in interfaces:
             return path, {k: _unwrap(v) for k, v in interfaces[ADAPTER].items()}
     raise errors.no_adapter()
+
+
+async def adapter_objects(bus):
+    """A GetManagedObjects snapshot with the same startup error translation as find_adapter()."""
+    try:
+        return await managed_objects(bus)
+    except BluezError as e:
+        if e.service_unavailable:
+            raise errors.bluetooth_unavailable(str(e)) from e
+        raise errors.start_failed(str(e)) from e
+
+
+async def find_adapter(bus):
+    """Return (path, properties) of the first Bluetooth adapter BlueZ knows about."""
+    return extract_adapter(await adapter_objects(bus))
 
 
 async def register_agent(bus, path, capability):
@@ -167,12 +201,14 @@ def _disconnect_sent(sent):
 
 async def watch_devices(bus):
     """Do this before reading current state, or a host that connects in between is missed."""
-    for rule in (
-        "type='signal',sender='%s',interface='org.freedesktop.DBus.ObjectManager'" % SERVICE,
-        "type='signal',sender='%s',interface='org.freedesktop.DBus.Properties',"
-        "member='PropertiesChanged',arg0='%s'" % (SERVICE, DEVICE),
-    ):
-        await add_match(bus, rule)
+    await add_matches(
+        bus,
+        (
+            "type='signal',sender='%s',interface='org.freedesktop.DBus.ObjectManager'" % SERVICE,
+            "type='signal',sender='%s',interface='org.freedesktop.DBus.Properties',"
+            "member='PropertiesChanged',arg0='%s'" % (SERVICE, DEVICE),
+        ),
+    )
 
 
 async def service_pid(bus):
