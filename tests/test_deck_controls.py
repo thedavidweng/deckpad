@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from deckpad.deck_controls import DeckControls
-from deckpad.gamepad_report import AT_REST, gamepad_report
+from deckpad.gamepad_report import AT_REST, _convert_deck_state
 from tests.support.deck_state import deck_state_report
 
 
@@ -79,12 +79,12 @@ class BurstsOfPackets(unittest.IsolatedAsyncioTestCase):
         controls._pacer.offer = lambda report: offered.append(report)
 
         calls = []
-        real = gamepad_report
+        real = _convert_deck_state
         def counting(data):
             calls.append(data)
             return real(data)
         with patch("deckpad.deck_controls.os.read", side_effect=packets), \
-                patch("deckpad.deck_controls.gamepad_report", side_effect=counting):
+                patch("deckpad.deck_controls._convert_deck_state", side_effect=counting):
             controls._readable()
 
         self.assertEqual(calls, [expected_newest])
