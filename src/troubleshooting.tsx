@@ -1,6 +1,8 @@
-import { ButtonItem, Field, PanelSection, PanelSectionRow } from "@decky/ui";
+import { Field, PanelSection, PanelSectionRow } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
 import { Diagnostics, getDiagnostics } from "./backend";
+import { ActionRow, StatusRow } from "./qam_sections";
+import { NOT_RESPONDING } from "./status_copy";
 
 // Steam's CEF exposes no clipboard API to plugins, and navigator.clipboard needs a focused secure
 // context that the QAM often is not, so copy through a temporary text area first.
@@ -43,7 +45,7 @@ export function Troubleshooting() {
     } catch {
       if (current === request.current) {
         setDiagnostics(null);
-        setStatus("DeckPad is not responding. Reload it from Decky's settings.");
+        setStatus(`DeckPad is not responding. ${NOT_RESPONDING}`);
       }
     }
   };
@@ -64,11 +66,7 @@ export function Troubleshooting() {
 
   return (
     <PanelSection title="Troubleshooting">
-      <PanelSectionRow>
-        <ButtonItem layout="below" onClick={() => setOpen(!open)}>
-          {open ? "Hide Diagnostics" : "Show Diagnostics"}
-        </ButtonItem>
-      </PanelSectionRow>
+      <ActionRow label={open ? "Hide Diagnostics" : "Show Diagnostics"} onClick={() => setOpen(!open)} />
       {open &&
         diagnostics?.summary.map(([label, value]) => (
           <PanelSectionRow key={label}>
@@ -79,27 +77,15 @@ export function Troubleshooting() {
         ))}
       {open && diagnostics && (
         <>
-          <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              onClick={copy}
-              description={diagnostics.path ? `Also saved to ${diagnostics.path}` : undefined}
-            >
-              Copy Diagnostics
-            </ButtonItem>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={refresh}>
-              Refresh
-            </ButtonItem>
-          </PanelSectionRow>
+          <ActionRow
+            label="Copy Diagnostics"
+            onClick={copy}
+            description={diagnostics.path ? `Also saved to ${diagnostics.path}` : undefined}
+          />
+          <ActionRow label="Refresh" onClick={refresh} />
         </>
       )}
-      {open && status && (
-        <PanelSectionRow>
-          <Field description={status} focusable />
-        </PanelSectionRow>
-      )}
+      {open && status && <StatusRow label={null} description={status} />}
     </PanelSection>
   );
 }

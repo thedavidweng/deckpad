@@ -17,6 +17,8 @@ async function diagnostics() {
     },
     '@decky/ui': { ButtonItem: 'Button', Field: 'Field', PanelSection: 'Section', PanelSectionRow: 'Row' },
     './backend': { getDiagnostics: () => new Promise((resolve, reject) => calls.push({ resolve, reject })) },
+    './qam_sections': { ActionRow: 'ActionRow', StatusRow: 'StatusRow' },
+    './status_copy': { NOT_RESPONDING: "Reload DeckPad from Decky's settings, then try again." },
     'react/jsx-runtime': { Fragment: 'Fragment', jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) },
   };
   const source = await readFile(new URL('../../src/troubleshooting.tsx', import.meta.url), 'utf8');
