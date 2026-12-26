@@ -116,6 +116,8 @@ class Peripheral:
         self._devices = {}
         self._by_address = {}
         self._connected_devices = set()
+        self._defer_device_updates = False
+        self._deferred_device_messages = []
         # Devices that paired with DeckPad or used its GATT service in this session.
         self._hosts = set()
         self._advertising = False
@@ -137,6 +139,7 @@ class Peripheral:
         self._bus = await bluez.connect_system_bus()
         bus = self._bus
         try:
+            self._defer_device_updates = True
             bus.add_message_handler(self._on_message)
             await bluez.watch_devices(bus)
             objects = await bluez.adapter_objects(bus)
@@ -147,6 +150,10 @@ class Peripheral:
             # connected, so advertise the alias to keep the two the same.
             self.local_name = adapter.get("Alias") or adapter.get("Name") or "Steam Deck"
             self._load_devices(objects)
+            # A signal dispatched after the snapshot reply but before this coroutine resumes is newer
+            # than the snapshot; replay deferred signals after loading it so that state is not erased.
+            self._apply_deferred_device_messages()
+            self._defer_device_updates = False
 
             app = build_application(self._host_seen)
             agent = PairingAgent(self._allow_pairing, self._allow_service, [s.UUID for s in app.services])
@@ -289,6 +296,8 @@ class Peripheral:
         no longer run (plugin unload).
         """
         self._undo.clear()
+        self._defer_device_updates = False
+        self._deferred_device_messages.clear()
         if self._bus is not None:
             for path in self._connected_hosts():
                 try:
@@ -342,9 +351,30 @@ class Peripheral:
                 if device.get("Connected"):
                     self._connected_devices.add(path)
 
+    def _is_device_message(self, msg):
+        if msg.member == "PropertiesChanged":
+            return bool(msg.body) and msg.body[0] == bluez.DEVICE
+        if msg.member in ("InterfacesAdded", "InterfacesRemoved"):
+            return bluez.DEVICE in msg.body[1]
+        return False
+
+    def _apply_deferred_device_messages(self):
+        while self._deferred_device_messages:
+            deferred = self._deferred_device_messages
+            self._deferred_device_messages = []
+            for msg in deferred:
+                self._apply_device_message(msg)
+
     def _on_message(self, msg):
         if msg.message_type != MessageType.SIGNAL:
             return False
+        if self._defer_device_updates and self._is_device_message(msg):
+            self._deferred_device_messages.append(msg)
+        else:
+            self._apply_device_message(msg)
+        return False
+
+    def _apply_device_message(self, msg):
         if msg.member == "PropertiesChanged" and msg.body and msg.body[0] == bluez.DEVICE:
             self._update_device(msg.path, bluez.device_properties(msg.body[1]))
         elif msg.member == "InterfacesAdded" and bluez.DEVICE in msg.body[1]:
@@ -362,7 +392,6 @@ class Peripheral:
                 self._listener.device_removed(msg.body[0], device)
             except Exception:
                 log.exception("Device removal handler failed for %s", msg.body[0])
-        return False
 
     def _update_device(self, path, changes):
         targets = self._connected_host_paths()

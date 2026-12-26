@@ -106,6 +106,36 @@ class StartupSnapshot(PluginTestCase):
 
         self.assertEqual(events, ["watch", "objects"])
 
+    async def test_start_replays_a_discovery_dispatched_before_the_snapshot_load(self):
+        session = peripheral.Peripheral()
+        managed_objects = bluez.managed_objects
+        address = "02:00:00:00:00:42"
+        path = "/org/bluez/hci0/dev_02_00_00_00_00_42"
+
+        async def objects(bus):
+            snapshot = await managed_objects(bus)
+            session._on_message(SimpleNamespace(
+                message_type=MessageType.SIGNAL,
+                member="InterfacesAdded",
+                path="/org/bluez",
+                body=(path, {bluez.DEVICE: {"Address": address, "Connected": False}}),
+            ))
+            session._on_message(SimpleNamespace(
+                message_type=MessageType.SIGNAL,
+                member="PropertiesChanged",
+                path=path,
+                body=(bluez.DEVICE, {"Connected": True}, []),
+            ))
+            return snapshot
+
+        with patch.object(bluez, "managed_objects", objects):
+            await session.start()
+            self.addCleanup(session.close)
+
+        device = session.device_by_address(address)
+        self.assertEqual(device["path"], path)
+        self.assertTrue(device["Connected"])
+
 
 class CancelledConnection(unittest.IsolatedAsyncioTestCase):
     async def test_cancelling_a_connect_closes_the_owned_bus(self):
