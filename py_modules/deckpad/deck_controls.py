@@ -9,7 +9,7 @@ import asyncio
 import logging
 import os
 
-from .gamepad_report import AT_REST, DECK_STATE_REPORT_SIZE, gamepad_report, is_deck_state_report, is_quit_combo
+from .gamepad_report import AT_REST, DECK_STATE_REPORT_SIZE, _convert_deck_state, is_deck_state_report, is_quit_combo
 from .report_pacer import ReportPacer
 
 log = logging.getLogger("deckpad.deck_controls")
@@ -99,9 +99,10 @@ class DeckControls:
                 self._loop = loop
             except OSError as e:
                 self._close()
-                if self.problem != "open %s: %r" % (path, e):
+                problem = "open %s: %r" % (path, e)
+                if self.problem != problem:
                     log.warning("Could not open the Deck's controller at %s: %r", path, e)
-                self.problem = "open %s: %r" % (path, e)
+                self.problem = problem
             else:
                 self._missing_logged = False
                 self.problem = None
@@ -155,9 +156,7 @@ class DeckControls:
                 latest_raw = data
         if latest_raw is None:
             return
-        latest = gamepad_report(latest_raw)
-        if latest is None:
-            return
+        latest = _convert_deck_state(latest_raw)
         if self._on_quit_combo is not None and is_quit_combo(latest) and self._quit_combo_enabled():
             if not self._quit_combo_held:
                 self._quit_combo_held = True
