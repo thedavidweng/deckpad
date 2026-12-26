@@ -4,8 +4,8 @@ import asyncio
 import unittest
 from unittest.mock import Mock, patch
 
-from dbus_fast import Message, MessageType
-from deckpad import bluez
+from dbus_fast import Message, MessageType, Variant
+from deckpad import bluez, errors
 
 
 class CallBoundary(unittest.IsolatedAsyncioTestCase):
@@ -54,3 +54,60 @@ class CallBoundary(unittest.IsolatedAsyncioTestCase):
             await bluez.disconnect_device(RefusingBus(), "/org/bluez/hci0/dev_AA")
         self.assertEqual(failure.exception.name, "org.bluez.Error.NotPermitted")
         self.assertEqual(failure.exception.text, "Permission refused")
+
+    async def test_a_connect_failure_is_translated_and_closes_the_bus(self):
+        class FailingBus:
+            closed = False
+
+            async def connect(self):
+                raise ConnectionError("bus closed")
+
+            def disconnect(self):
+                self.closed = True
+
+        bus = FailingBus()
+        with patch.object(bluez, "MessageBus", return_value=bus):
+            with self.assertRaises(errors.ControllerModeError) as failure:
+                await bluez.connect_system_bus()
+        self.assertEqual(failure.exception.code, "bluetooth_unavailable")
+        self.assertTrue(bus.closed)
+
+    async def test_match_registration_overlaps_independent_round_trips(self):
+        both_entered = asyncio.Event()
+        release = asyncio.Event()
+        entered = []
+
+        async def delayed_add_match(_bus, rule):
+            entered.append(rule)
+            if len(entered) == 2:
+                both_entered.set()
+            await release.wait()
+
+        with patch.object(bluez, "add_match", side_effect=delayed_add_match):
+            task = asyncio.create_task(bluez.add_matches(object(), ("one", "two")))
+            try:
+                await asyncio.wait_for(both_entered.wait(), 0.1)
+            finally:
+                release.set()
+                await asyncio.gather(task, return_exceptions=True)
+        self.assertEqual(entered, ["one", "two"])
+
+    def test_extract_adapter_reads_one_snapshot_and_unwraps_properties(self):
+        objects = {
+            "/org/bluez/hci0": {
+                bluez.ADAPTER: {"Powered": Variant("b", True), "Alias": Variant("s", "steamdeck")},
+                bluez.GATT_MANAGER: {},
+            }
+        }
+
+        path, adapter = bluez.extract_adapter(objects)
+
+        self.assertEqual(path, "/org/bluez/hci0")
+        self.assertEqual(adapter, {"Powered": True, "Alias": "steamdeck"})
+
+    async def test_adapter_snapshot_translation_matches_find_adapter(self):
+        failure = bluez.BluezError("org.freedesktop.DBus.Error.ServiceUnknown", "missing")
+        with patch.object(bluez, "managed_objects", side_effect=failure):
+            with self.assertRaises(errors.ControllerModeError) as translated:
+                await bluez.adapter_objects(object())
+        self.assertEqual(translated.exception.code, "bluetooth_unavailable")

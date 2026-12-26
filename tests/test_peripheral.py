@@ -26,6 +26,8 @@ class ConnectedDeviceCache(unittest.TestCase):
 
         self.assertEqual(session._connected_devices, {path})
         self.assertEqual(session._connected_hosts(), [path])
+        self.assertEqual(session.device_by_address("02:00:00:00:00:10")["path"], path)
+        self.assertIsNone(session.device_by_address("02:00:00:00:00:99"))
 
         session._update_device(path, {"Connected": False})
         self.assertEqual(session._connected_devices, set())
@@ -42,7 +44,20 @@ class ConnectedDeviceCache(unittest.TestCase):
         ))
         self.assertEqual(session._connected_devices, set())
         self.assertNotIn(path, session._devices)
+        self.assertIsNone(session.device_by_address("02:00:00:00:00:10"))
         self.assertEqual(len(target_changes), 3)
+
+    def test_the_address_index_tracks_an_address_change(self):
+        session = peripheral.Peripheral()
+        path = "/org/bluez/hci0/dev_02_00_00_00_00_10"
+        session._load_devices({
+            path: {bluez.DEVICE: {"Address": "02:00:00:00:00:10", "Connected": False}},
+        })
+
+        session._update_device(path, {"Address": "02:00:00:00:00:11"})
+
+        self.assertIsNone(session.device_by_address("02:00:00:00:00:10"))
+        self.assertEqual(session.device_by_address("02:00:00:00:00:11")["path"], path)
 
     def test_report_delivery_uses_the_cached_connected_host_state(self):
         class Gamepad:
@@ -70,6 +85,28 @@ class ConnectedDeviceCache(unittest.TestCase):
         self.assertEqual(session._gamepad_input.emissions, 1)
 
 
+class StartupSnapshot(PluginTestCase):
+    async def test_start_subscribes_before_reading_one_state_snapshot(self):
+        events = []
+        watch_devices = bluez.watch_devices
+        managed_objects = bluez.managed_objects
+
+        async def watched(bus):
+            events.append("watch")
+            await watch_devices(bus)
+
+        async def objects(bus):
+            events.append("objects")
+            return await managed_objects(bus)
+
+        session = peripheral.Peripheral()
+        with patch.object(bluez, "watch_devices", watched), patch.object(bluez, "managed_objects", objects):
+            await session.start()
+            self.addCleanup(session.close)
+
+        self.assertEqual(events, ["watch", "objects"])
+
+
 class CancelledConnection(unittest.IsolatedAsyncioTestCase):
     async def test_cancelling_a_connect_closes_the_owned_bus(self):
         class PendingBus:
@@ -83,7 +120,7 @@ class CancelledConnection(unittest.IsolatedAsyncioTestCase):
 
         bus = PendingBus()
         session = peripheral.Peripheral()
-        with patch.object(peripheral, "MessageBus", return_value=bus):
+        with patch.object(bluez, "MessageBus", return_value=bus):
             task = asyncio.create_task(session.start())
             await asyncio.sleep(0)
             task.cancel()

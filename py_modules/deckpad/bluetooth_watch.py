@@ -9,8 +9,7 @@ session's.
 import logging
 import asyncio
 
-from dbus_fast import BusType, MessageType
-from dbus_fast.aio import MessageBus
+from dbus_fast import MessageType
 
 from . import bluez, errors
 
@@ -37,25 +36,23 @@ class BluetoothWatch:
     async def start(self):
         """Raises ControllerModeError if the adapter is already gone."""
         try:
-            self._bus = MessageBus(bus_type=BusType.SYSTEM)
-            await asyncio.wait_for(self._bus.connect(), bluez.CALL_TIMEOUT)
-        except asyncio.CancelledError:
+            self._bus = await bluez.connect_system_bus()
+        except BaseException:
             self.stop()
             raise
-        except Exception as e:
-            self.stop()
-            raise errors.bluetooth_unavailable(repr(e)) from e
         try:
             self._disconnect_task = asyncio.create_task(self._watch_disconnect(self._bus))
             self._bus.add_message_handler(self._on_message)
-            for rule in (
-                "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='%s'" % bluez.SERVICE,
-                "type='signal',sender='%s',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'"
-                % bluez.SERVICE,
-                "type='signal',sender='%s',interface='org.freedesktop.DBus.Properties',"
-                "member='PropertiesChanged',arg0='%s'" % (bluez.SERVICE, bluez.ADAPTER),
-            ):
-                await bluez.add_match(self._bus, rule)
+            await bluez.add_matches(
+                self._bus,
+                (
+                    "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='%s'" % bluez.SERVICE,
+                    "type='signal',sender='%s',interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'"
+                    % bluez.SERVICE,
+                    "type='signal',sender='%s',interface='org.freedesktop.DBus.Properties',"
+                    "member='PropertiesChanged',arg0='%s'" % (bluez.SERVICE, bluez.ADAPTER),
+                ),
+            )
             # Read the state only after subscribing, so a change in between is not missed.
             self._adapter_path, adapter = await bluez.find_adapter(self._bus)
         except BaseException:

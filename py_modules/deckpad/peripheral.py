@@ -9,8 +9,7 @@ import asyncio
 import logging
 import os
 
-from dbus_fast import BusType, MessageType
-from dbus_fast.aio import MessageBus
+from dbus_fast import MessageType
 
 from . import bluez, device_id, errors, gatt, identity
 from .advertisement import Advertisement
@@ -115,6 +114,7 @@ class Peripheral:
         self.local_name = None
         # Remote devices as bluetoothd reports them, keyed by object path.
         self._devices = {}
+        self._by_address = {}
         self._connected_devices = set()
         # Devices that paired with DeckPad or used its GATT service in this session.
         self._hosts = set()
@@ -134,24 +134,19 @@ class Peripheral:
             raise
 
     async def _start(self):
-        try:
-            self._bus = MessageBus(bus_type=BusType.SYSTEM)
-            await asyncio.wait_for(self._bus.connect(), bluez.CALL_TIMEOUT)
-        except Exception as e:
-            raise errors.bluetooth_unavailable(repr(e)) from e
-
-        self._adapter_path, adapter = await bluez.find_adapter(self._bus)
-        if not adapter.get("Powered"):
-            raise errors.bluetooth_off()
-        # Hosts show the advertised name while scanning and the adapter's alias (the GAP name) once
-        # connected, so advertise the alias to keep the two the same.
-        self.local_name = adapter.get("Alias") or adapter.get("Name") or "Steam Deck"
-
+        self._bus = await bluez.connect_system_bus()
         bus = self._bus
         try:
             bus.add_message_handler(self._on_message)
             await bluez.watch_devices(bus)
-            self._load_devices(await bluez.managed_objects(bus))
+            objects = await bluez.adapter_objects(bus)
+            self._adapter_path, adapter = bluez.extract_adapter(objects)
+            if not adapter.get("Powered"):
+                raise errors.bluetooth_off()
+            # Hosts show the advertised name while scanning and the adapter's alias (the GAP name) once
+            # connected, so advertise the alias to keep the two the same.
+            self.local_name = adapter.get("Alias") or adapter.get("Name") or "Steam Deck"
+            self._load_devices(objects)
 
             app = build_application(self._host_seen)
             agent = PairingAgent(self._allow_pairing, self._allow_service, [s.UUID for s in app.services])
@@ -251,18 +246,14 @@ class Peripheral:
         if self._bus is not None:
             await bluez.remove_device(self._bus, self._adapter_path, path)
 
+    def _is_host_path(self, path):
+        return path in self._hosts or self._devices.get(path, {}).get("Address") in self._paired_hosts
+
     def _connected_host_paths(self):
-        return {
-            path
-            for path in self._connected_devices
-            if path in self._hosts or self._devices.get(path, {}).get("Address") in self._paired_hosts
-        }
+        return {path for path in self._connected_devices if self._is_host_path(path)}
 
     def _has_connected_host(self):
-        return any(
-            path in self._hosts or self._devices.get(path, {}).get("Address") in self._paired_hosts
-            for path in self._connected_devices
-        )
+        return any(self._is_host_path(path) for path in self._connected_devices)
 
     def _connected_hosts(self):
         return sorted(self._connected_host_paths())
@@ -331,12 +322,23 @@ class Peripheral:
     def devices(self):
         return [self._device(path) for path in sorted(self._devices)]
 
+    def device_by_address(self, address):
+        """The Device1 properties for an address, or None, without scanning every device."""
+        path = self._by_address.get(address)
+        if path is None or path not in self._devices:
+            return None
+        return self._device(path)
+
     def _load_devices(self, objects):
+        self._devices.clear()
+        self._by_address.clear()
         self._connected_devices.clear()
         for path, interfaces in objects.items():
             if bluez.DEVICE in interfaces:
                 device = _pick(bluez.device_properties(interfaces[bluez.DEVICE]))
                 self._devices[path] = device
+                if device.get("Address"):
+                    self._by_address[device["Address"]] = path
                 if device.get("Connected"):
                     self._connected_devices.add(path)
 
@@ -351,6 +353,8 @@ class Peripheral:
             targets = self._connected_host_paths()
             device = self._device(msg.body[0])
             self._devices.pop(msg.body[0], None)
+            if self._by_address.get(device.get("Address")) == msg.body[0]:
+                self._by_address.pop(device.get("Address"), None)
             self._connected_devices.discard(msg.body[0])
             if targets != self._connected_host_paths():
                 self._listener.report_target_changed()
@@ -363,8 +367,14 @@ class Peripheral:
     def _update_device(self, path, changes):
         targets = self._connected_host_paths()
         before = self._device(path)
+        old_address = before.get("Address")
         self._devices[path] = dict(self._devices.get(path, {}), **_pick(changes))
         after = self._device(path)
+        new_address = after.get("Address")
+        if old_address != new_address and self._by_address.get(old_address) == path:
+            self._by_address.pop(old_address, None)
+        if new_address:
+            self._by_address[new_address] = path
         if after.get("Connected"):
             self._connected_devices.add(path)
         else:
