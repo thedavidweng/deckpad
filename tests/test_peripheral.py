@@ -59,6 +59,37 @@ class ConnectedDeviceCache(unittest.TestCase):
         self.assertIsNone(session.device_by_address("02:00:00:00:00:10"))
         self.assertEqual(session.device_by_address("02:00:00:00:00:11")["path"], path)
 
+    def test_the_address_index_prefers_the_session_adapter_and_falls_back(self):
+        session = peripheral.Peripheral()
+        session._adapter_path = "/org/bluez/hci0"
+        address = "02:00:00:00:00:10"
+        adapter_path = "/org/bluez/hci0/dev_02_00_00_00_00_10"
+        usb_path = "/org/bluez/hci1/dev_02_00_00_00_00_10"
+        session._load_devices({
+            usb_path: {bluez.DEVICE: {"Address": address, "Connected": False}},
+            adapter_path: {bluez.DEVICE: {"Address": address, "Connected": False}},
+        })
+
+        self.assertEqual(session.device_by_address(address)["path"], adapter_path)
+        session._update_device(usb_path, {"Alias": "usb-copy"})
+        self.assertEqual(session.device_by_address(address)["path"], adapter_path)
+
+        session._on_message(SimpleNamespace(
+            message_type=MessageType.SIGNAL,
+            member="InterfacesRemoved",
+            path="/org/bluez",
+            body=(adapter_path, [bluez.DEVICE]),
+        ))
+        self.assertEqual(session.device_by_address(address)["path"], usb_path)
+
+        session._on_message(SimpleNamespace(
+            message_type=MessageType.SIGNAL,
+            member="InterfacesRemoved",
+            path="/org/bluez",
+            body=(usb_path, [bluez.DEVICE]),
+        ))
+        self.assertIsNone(session.device_by_address(address))
+
     def test_report_delivery_uses_the_cached_connected_host_state(self):
         class Gamepad:
             notifying = True

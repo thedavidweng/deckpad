@@ -115,6 +115,7 @@ class Peripheral:
         # Remote devices as bluetoothd reports them, keyed by object path.
         self._devices = {}
         self._by_address = {}
+        self._address_paths = {}
         self._connected_devices = set()
         self._defer_device_updates = False
         self._deferred_device_messages = []
@@ -338,16 +339,39 @@ class Peripheral:
             return None
         return self._device(path)
 
+    def _address_path_preference(self, path):
+        on_session_adapter = self._adapter_path and path.startswith(self._adapter_path + "/")
+        return (not on_session_adapter, path)
+
+    def _add_address_index(self, address, path):
+        paths = self._address_paths.setdefault(address, set())
+        paths.add(path)
+        self._by_address[address] = min(paths, key=self._address_path_preference)
+
+    def _remove_address_index(self, address, path):
+        paths = self._address_paths.get(address)
+        if paths is None:
+            if self._by_address.get(address) == path:
+                self._by_address.pop(address, None)
+            return
+        paths.discard(path)
+        if paths:
+            self._by_address[address] = min(paths, key=self._address_path_preference)
+        else:
+            self._address_paths.pop(address, None)
+            self._by_address.pop(address, None)
+
     def _load_devices(self, objects):
         self._devices.clear()
         self._by_address.clear()
+        self._address_paths.clear()
         self._connected_devices.clear()
         for path, interfaces in objects.items():
             if bluez.DEVICE in interfaces:
                 device = _pick(bluez.device_properties(interfaces[bluez.DEVICE]))
                 self._devices[path] = device
                 if device.get("Address"):
-                    self._by_address[device["Address"]] = path
+                    self._add_address_index(device["Address"], path)
                 if device.get("Connected"):
                     self._connected_devices.add(path)
 
@@ -383,8 +407,8 @@ class Peripheral:
             targets = self._connected_host_paths()
             device = self._device(msg.body[0])
             self._devices.pop(msg.body[0], None)
-            if self._by_address.get(device.get("Address")) == msg.body[0]:
-                self._by_address.pop(device.get("Address"), None)
+            if device.get("Address"):
+                self._remove_address_index(device["Address"], msg.body[0])
             self._connected_devices.discard(msg.body[0])
             if targets != self._connected_host_paths():
                 self._listener.report_target_changed()
@@ -400,10 +424,10 @@ class Peripheral:
         self._devices[path] = dict(self._devices.get(path, {}), **_pick(changes))
         after = self._device(path)
         new_address = after.get("Address")
-        if old_address != new_address and self._by_address.get(old_address) == path:
-            self._by_address.pop(old_address, None)
+        if old_address != new_address and old_address:
+            self._remove_address_index(old_address, path)
         if new_address:
-            self._by_address[new_address] = path
+            self._add_address_index(new_address, path)
         if after.get("Connected"):
             self._connected_devices.add(path)
         else:
