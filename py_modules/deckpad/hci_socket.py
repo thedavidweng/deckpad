@@ -5,6 +5,7 @@ parse an HCI address. The kernel does not care, so the socket is created by numb
 libc with a hand-packed `struct sockaddr_hci`.
 """
 
+import ctypes
 import os
 import socket
 import struct
@@ -15,16 +16,24 @@ HCI_DEV_NONE = 0xFFFF
 HCI_CHANNEL_RAW = 0
 HCI_CHANNEL_CONTROL = 3
 
+_LIBC = None
 
-def open_hci_socket(index, channel):
-    import ctypes
 
-    sock = socket.socket(AF_BLUETOOTH, socket.SOCK_RAW | socket.SOCK_CLOEXEC, BTPROTO_HCI)
-    try:
-        address = struct.pack("=HHH", AF_BLUETOOTH, index, channel)
+def _libc():
+    global _LIBC
+    if _LIBC is None:
         libc = ctypes.CDLL(None, use_errno=True)
         libc.bind.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint]
         libc.bind.restype = ctypes.c_int
+        _LIBC = libc
+    return _LIBC
+
+
+def open_hci_socket(index, channel):
+    sock = socket.socket(AF_BLUETOOTH, socket.SOCK_RAW | socket.SOCK_CLOEXEC, BTPROTO_HCI)
+    try:
+        address = struct.pack("=HHH", AF_BLUETOOTH, index, channel)
+        libc = _libc()
         if libc.bind(sock.fileno(), ctypes.create_string_buffer(address, len(address)), len(address)) != 0:
             errno = ctypes.get_errno()
             raise OSError(errno, os.strerror(errno))
