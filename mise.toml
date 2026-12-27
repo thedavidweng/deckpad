@@ -35,6 +35,7 @@ zizmor --no-online-audits .github/workflows
 
 [tasks.conventions]
 run = '''
+[ "$(wc -c < AGENTS.md)" -le 300 ] || { echo "AGENTS.md exceeds 300 bytes: move or trim content, do not raise the limit"; exit 1; }
 python3 -m unittest tests.check_agent_entrypoint
 for f in CONTEXT.md .mise.toml; do
   if [ -e "$f" ]; then echo "forbidden/legacy file: $f"; exit 1; fi
