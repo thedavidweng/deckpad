@@ -5,5 +5,5 @@ packages:
 # del disables glob when calling rimraf.
 overrides:
   "@rollup/plugin-node-resolve>deepmerge": npm:lodash.merge@4.6.2
-  "@rollup/plugin-commonjs>glob": 14.0.7
+  "@rollup/plugin-commonjs>glob": 15.0.14
   "rimraf@3>glob": "-"
