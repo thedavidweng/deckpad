@@ -80,8 +80,16 @@ export function PairingRows({ pairing, request }: { pairing: PairingState; reque
           <StatusRow
             label="Waiting for a device to pair…"
             description={
-              `On the other device, open its Bluetooth settings and select "${deckName}".` +
-              (left !== null ? ` Pairing ends in ${formatDuration(left)}.` : "")
+              <>
+                {`On the other device, open its Bluetooth settings and select "${deckName}".`}
+                {left !== null && (
+                  <>
+                    {" Pairing ends in "}
+                    {/* Fixed-width digits so the line does not shift every second. */}
+                    <span style={{ fontVariantNumeric: "tabular-nums" }}>{formatDuration(left)}</span>.
+                  </>
+                )}
+              </>
             }
           />
           {cancel}

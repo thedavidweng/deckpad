@@ -5,7 +5,7 @@ import { Status } from "./backend";
 
 export const NOT_RESPONDING = "Reload DeckPad from Decky's settings, then try again.";
 
-export const BACKEND_CONNECTING = "Connecting to the DeckPad backend…";
+export const BACKEND_CONNECTING = "Loading…";
 
 export const RECOVERY_DETAIL = "Controller Mode resumes as soon as it is back.";
 
